@@ -248,9 +248,10 @@ export async function cmd_talk(ctx) {
   }
 
   if (profilePreview) {
-    const statusLine =
-      profilePreview.live_talk_status === "ready"
-        ? "ready"
+    const statusLine = profilePreview.live_talk_status === "ready"
+      ? "ready"
+      : profilePreview.live_talk_status === "eligible"
+        ? "eligible · completion not verified"
         : `blocked · ${profilePreview.blocking_reason ?? "unknown"}`;
     const lines = [
       `DEMA · TALK PREVIEW (profile: ${profilePreview.profile} · no model called)`,

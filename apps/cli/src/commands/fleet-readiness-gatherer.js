@@ -21,7 +21,7 @@ import {
 const DEFAULT_LLAMACPP_URL = "http://127.0.0.1:8080";
 const LLAMACPP_COMPLETION_TIMEOUT_MS = 20000;
 
-async function fetchJson(url, { fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function fetchJson(url, { fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, authorization = null } = {}) {
   if (!isLocalUrl(url)) {
     return { ok: false, error: "non-local endpoint refused", json: null };
   }
@@ -31,18 +31,19 @@ async function fetchJson(url, { fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_M
     const response = await fetchImpl(url, {
       method: "GET",
       redirect: "error",
+      headers: authorization ? { Authorization: authorization } : undefined,
       signal: controller.signal,
     });
     if (!response.ok) {
-      return { ok: false, error: `HTTP ${response.status}`, json: null };
+      return { ok: false, error: `HTTP ${response.status}`, status: response.status, json: null };
     }
     const contentType = response.headers?.get?.("content-type") ?? "";
     if (contentType && !contentType.includes("application/json")) {
-      return { ok: false, error: `non-JSON response (${contentType})`, json: null };
+      return { ok: false, error: `non-JSON response (${contentType})`, status: response.status, json: null };
     }
-    return { ok: true, error: null, json: await response.json() };
+    return { ok: true, error: null, status: response.status, json: await response.json() };
   } catch (err) {
-    return { ok: false, error: err?.message ?? String(err), json: null };
+    return { ok: false, error: err?.message ?? String(err), status: null, json: null };
   } finally {
     clearTimeout(timer);
   }
@@ -65,15 +66,15 @@ async function postJson(url, body, { fetchImpl = fetch, timeoutMs = LLAMACPP_COM
       signal: controller.signal,
     });
     if (!response.ok) {
-      return { ok: false, error: `HTTP ${response.status}`, json: null };
+      return { ok: false, error: `HTTP ${response.status}`, status: response.status, json: null };
     }
     const contentType = response.headers?.get?.("content-type") ?? "";
     if (contentType && !contentType.includes("application/json")) {
-      return { ok: false, error: `non-JSON response (${contentType})`, json: null };
+      return { ok: false, error: `non-JSON response (${contentType})`, status: response.status, json: null };
     }
-    return { ok: true, error: null, json: await response.json() };
+    return { ok: true, error: null, status: response.status, json: await response.json() };
   } catch (err) {
-    return { ok: false, error: err?.message ?? String(err), json: null };
+    return { ok: false, error: err?.message ?? String(err), status: null, json: null };
   } finally {
     clearTimeout(timer);
   }
@@ -108,13 +109,22 @@ async function probeLlamacpp({
     completion_proven: false,
     completion_attempted: false,
     load_observability: "models_list_only",
+    auth_ready: null,
   };
   if (!isLocalUrl(root)) return refused;
+  const authorization = llamacppAuthorizationHeader(env);
+  const rawCredential = env?.LLAMACPP_KEY;
+  const credentialConfigured = env && Object.hasOwn(env, "LLAMACPP_KEY")
+    && !(typeof rawCredential === "string" && rawCredential.trim().length === 0);
+  if (credentialConfigured && !authorization) {
+    return { ...refused, error: "invalid_provider_credential", auth_ready: false };
+  }
 
   // Absolute "/models" against a /v1 base resolves to /models, not /v1/models.
   const modelsResponse = await fetchJson(`${endpoint}/models`, {
     fetchImpl,
     timeoutMs,
+    authorization,
   });
   const ids = modelsResponse.ok
     ? (modelsResponse.json?.data ?? [])
@@ -127,6 +137,7 @@ async function probeLlamacpp({
   let completion_proven = false;
   let completion_attempted = false;
   let completion_error = null;
+  let completion = null;
   if (
     probeCompletion === true &&
     modelsResponse.ok &&
@@ -134,7 +145,7 @@ async function probeLlamacpp({
     model.length > 0
   ) {
     completion_attempted = true;
-    const completion = await postJson(`${endpoint}/chat/completions`, {
+    completion = await postJson(`${endpoint}/chat/completions`, {
       model,
       messages: [{ role: "user", content: "ready" }],
       max_tokens: 1,
@@ -150,14 +161,50 @@ async function probeLlamacpp({
   return {
     provider: "llamacpp",
     endpoint,
-    reachable: modelsResponse.ok,
+    reachable: modelsResponse.status !== null,
     error: modelsResponse.ok ? completion_error : modelsResponse.error,
     installed_model_ids: ids,
     loaded_model_ids: completion_proven ? [model] : [],
     completion_proven,
     completion_attempted,
     load_observability: completion_proven ? "chat_completion" : "models_list_only",
+    auth_ready: completion_proven ? true
+      : completion?.status === 401 || completion?.status === 403
+        || modelsResponse.status === 401 || modelsResponse.status === 403 ? false : null,
   };
+}
+
+const DEFAULT_UNSLOTH_URL = "http://127.0.0.1:8888";
+
+async function probeUnsloth({ fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } = {}) {
+  const configured = typeof env?.DEMA_UNSLOTH_URL === "string" && env.DEMA_UNSLOTH_URL.trim()
+    ? env.DEMA_UNSLOTH_URL.trim() : DEFAULT_UNSLOTH_URL;
+  const root = String(configured).replace(/\/$/, "");
+  if (!isLocalUrl(root)) return { provider: "unsloth", endpoint: null, reachable: false,
+    error: "non-local endpoint refused", installed_model_ids: [], loaded_model_ids: [],
+    auth_ready: false, load_observability: "unknown" };
+  const health = await fetchJson(`${root}/api/health`, { fetchImpl, timeoutMs });
+  const rawCredential = env?.UNSLOTH_KEY;
+  const keyConfigured = env && Object.hasOwn(env, "UNSLOTH_KEY")
+    && !(typeof rawCredential === "string" && rawCredential.trim().length === 0);
+  const authorization = typeof rawCredential === "string" && rawCredential.trim().length > 0
+    && !/[\r\n]/.test(rawCredential) ? `Bearer ${rawCredential}` : null;
+  if (keyConfigured && !authorization) {
+    return { provider: "unsloth", endpoint: `${root}/v1`, reachable: health.ok,
+      error: "invalid_provider_credential", installed_model_ids: [], loaded_model_ids: [],
+      auth_ready: false, load_observability: "health_only" };
+  }
+  let models = await fetchJson(`${root}/v1/models`, { fetchImpl, timeoutMs, authorization });
+  if (models.status === 404) models = await fetchJson(`${root}/api/models`, { fetchImpl, timeoutMs, authorization });
+  const ids = models.ok
+    ? (models.json?.data ?? models.json?.models ?? []).map((m) => m?.id ?? m?.name)
+        .filter((id) => typeof id === "string" && id.length > 0)
+    : [];
+  return { provider: "unsloth", endpoint: `${root}/v1`, reachable: health.ok,
+    error: health.error ?? (models.ok ? null : models.error), installed_model_ids: ids,
+    loaded_model_ids: [], completion_proven: false,
+    auth_ready: models.status === 401 || models.status === 403 ? false : null,
+    load_observability: models.ok ? "models_list_only" : "health_only" };
 }
 
 function claimsAfterProbe(report, completionAttempted) {
@@ -182,7 +229,7 @@ export async function collectLocalLlmFleetReadiness({
   tcpBindings,
   probeCompletion = false,
 } = {}) {
-  const [inventory, llamacpp_probe] = await Promise.all([
+  const [inventory, llamacpp_probe, unsloth_probe] = await Promise.all([
     collectModelInventory({
       ollamaUrl,
       lmStudioUrl,
@@ -193,11 +240,13 @@ export async function collectLocalLlmFleetReadiness({
       ...(tcpBindings ? { tcpBindings } : {}),
     }),
     probeLlamacpp({ fetchImpl, timeoutMs, env, probeCompletion }),
+    probeUnsloth({ fetchImpl, timeoutMs, env }),
   ]);
 
   const report = buildLocalLlmFleetReadinessFromInventory({
     inventory,
     llamacpp_probe,
+    unsloth_probe,
     generated_at_iso,
     env,
   });
