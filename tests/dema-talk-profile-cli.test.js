@@ -1,10 +1,12 @@
 // DEMA-TALK-PROFILE-1A — `dema talk --profile` CLI smoke tests.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 const BIN = fileURLToPath(new URL("../bin/dema", import.meta.url));
@@ -21,6 +23,7 @@ const UNREACHABLE_ENV = {
   DEMA_OLLAMA_URL: "http://127.0.0.1:59999",
   DEMA_LM_STUDIO_URL: "http://127.0.0.1:59998",
   DEMA_LLAMACPP_URL: "http://127.0.0.1:59997",
+  DEMA_UNSLOTH_URL: "http://127.0.0.1:59996",
 };
 
 function talk(args, env = {}) {
@@ -28,6 +31,16 @@ function talk(args, env = {}) {
     encoding: "utf8",
     env: { ...CLEAN_ENV, DEMA_BANNER_INTERACTIVE: "0", ...UNREACHABLE_ENV, ...env },
   });
+}
+
+const execFileAsync = promisify(execFile);
+
+async function talkAsync(args, env = {}) {
+  const { stdout } = await execFileAsync("node", [BIN, "talk", ...args], {
+    encoding: "utf8",
+    env: { ...CLEAN_ENV, DEMA_BANNER_INTERACTIVE: "0", ...UNREACHABLE_ENV, ...env },
+  });
+  return stdout;
 }
 
 test("dema talk --profile canon --json returns profile schema and no invocation", () => {
@@ -84,4 +97,27 @@ test("human render discloses profile, route status, and consent phrase", () => {
   assert.match(out, /no model called/i);
   assert.match(out, /consent/i);
   assert.match(out, /blocked|ready/i);
+});
+
+test("human render distinguishes invocation eligibility from verified completion", async () => {
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/api/tags") {
+      res.end(JSON.stringify({ models: [{ name: "qwen3:4b", model: "qwen3:4b", size: 1 }] }));
+    } else if (req.url === "/api/ps") {
+      res.end(JSON.stringify({ models: [] }));
+    } else {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: "not found" }));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const out = await talkAsync(["hi", "--profile", "fast"], { DEMA_OLLAMA_URL: baseUrl });
+    assert.match(out, /Route status: eligible · completion not verified/);
+    assert.match(out, /no model called/i);
+  } finally {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });

@@ -50,7 +50,7 @@ test("schema + truth label + deterministic shape", () => {
   assert.equal(r.schema, LOCAL_LLM_FLEET_READINESS_SCHEMA);
   assert.equal(r.truth_label, LOCAL_LLM_FLEET_READINESS_TRUTH_LABEL);
   assert.equal(r.generated_at_iso, "2026-06-24T12:00:00.000Z");
-  assert.equal(r.providers.length, 3);
+  assert.equal(r.providers.length, 4);
   assert.ok(r.preferred_canon_qa.route);
   assert.ok(r.preferred_fast_reply.route);
   assert.deepEqual(buildLocalLlmFleetReadiness({
@@ -68,7 +68,7 @@ test("provider down returns blocked, not crash", () => {
   assert.equal(r.preferred_canon_qa.route.blocking_reason, "provider_unreachable");
 });
 
-test("provider up with loaded ollama model returns ready", () => {
+test("provider up with loaded ollama model is eligible before completion is verified", () => {
   const r = buildLocalLlmFleetReadiness({
     provider_probes: frozenProbes({
       ollama: {
@@ -81,7 +81,8 @@ test("provider up with loaded ollama model returns ready", () => {
     env: { DEMA_TALK_PROVIDER: "ollama", DEMA_TALK_MODEL: "whiterabbitneo-v3:7b-q4_K_M" },
   });
   assert.equal(r.preferred_canon_qa.route.provider, "ollama");
-  assert.equal(r.preferred_canon_qa.route.live_talk_status, "ready");
+  assert.equal(r.preferred_canon_qa.route.live_talk_status, "eligible");
+  assert.equal(r.preferred_canon_qa.route.capability_states.COMPLETION_VERIFIED, false);
   assert.equal(r.preferred_canon_qa.route.blocking_reason, null);
   assert.equal(
     r.preferred_canon_qa.route.consent_phrase,
@@ -89,7 +90,7 @@ test("provider up with loaded ollama model returns ready", () => {
   );
 });
 
-test("installed but not loaded ollama model returns blocked model_not_loaded", () => {
+test("listed but not yet loaded ollama model remains eligible for first invocation", () => {
   const r = buildLocalLlmFleetReadiness({
     provider_probes: frozenProbes({
       ollama: {
@@ -101,8 +102,8 @@ test("installed but not loaded ollama model returns blocked model_not_loaded", (
     }),
     env: { DEMA_TALK_PROVIDER: "ollama", DEMA_TALK_MODEL: "qwen2.5:7b" },
   });
-  assert.equal(r.preferred_canon_qa.route.live_talk_status, "blocked");
-  assert.equal(r.preferred_canon_qa.route.blocking_reason, "model_not_loaded");
+  assert.equal(r.preferred_canon_qa.route.live_talk_status, "eligible");
+  assert.equal(r.preferred_canon_qa.route.blocking_reason, null);
 });
 
 test("lmstudio catalog match but not loaded returns blocked with honest reason", () => {
@@ -170,7 +171,7 @@ test("boundary asserts no model invocation", () => {
   assert.equal(r.boundary.filesystem_write_performed, false);
 });
 
-test("canon_qa prefers first ready route over blocked lmstudio default", () => {
+test("canon_qa prefers eligible discovered route over blocked lmstudio default", () => {
   const r = buildLocalLlmFleetReadiness({
     provider_probes: frozenProbes({
       lmstudio: {
@@ -187,7 +188,7 @@ test("canon_qa prefers first ready route over blocked lmstudio default", () => {
     }),
   });
   assert.equal(r.preferred_canon_qa.route.provider, "ollama");
-  assert.equal(r.preferred_canon_qa.route.live_talk_status, "ready");
+  assert.equal(r.preferred_canon_qa.route.live_talk_status, "eligible");
 });
 
 test("llamacpp completion_proven model can be ready", () => {

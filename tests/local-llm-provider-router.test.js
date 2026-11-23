@@ -156,6 +156,19 @@ test("prompt bound is preserved", () => {
   assert.equal(big.prompt_too_long, true);
 });
 
+test("non-string model and prompt inputs are refused without throwing", () => {
+  const route = buildLocalLlmProviderRoute({
+    provider: "ollama",
+    model: 7,
+    prompt: { text: "untrusted input" },
+    env: { DEMA_OLLAMA_URL: "http://127.0.0.1:11434" },
+  });
+  assert.equal(route.model, "");
+  assert.equal(route.model_allowed, false);
+  assert.equal(route.prompt_too_long, false);
+  assert.equal(route.boundary.model_invocation_performed, false);
+});
+
 test("canonical boundary all-false on every path — no model / network / runtime", () => {
   for (const input of [{ model: "qwen2.5" }, { provider: "ollama", model: "qwen2.5" }, { provider: "nope" }]) {
     const r = buildLocalLlmProviderRoute(input);

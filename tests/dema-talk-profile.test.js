@@ -83,7 +83,11 @@ test("profile canon resolves provider/model from readiness fixture", () => {
   assert.equal(p.profile, "canon");
   assert.equal(p.resolved_provider, "ollama");
   assert.equal(p.resolved_model, "whiterabbitneo-v3:7b-q4_K_M");
-  assert.equal(p.live_talk_status, "ready");
+  assert.equal(p.live_talk_status, "eligible");
+  const candidate = readiness.dynamic_candidates.find((entry) =>
+    entry.provider === "ollama" && entry.model === p.resolved_model);
+  assert.equal(candidate.states.INVOCATION_ELIGIBLE, true);
+  assert.equal(candidate.states.COMPLETION_VERIFIED, false);
   assert.equal(
     p.consent_phrase,
     "GO: invoke local LLM via ollama at whiterabbitneo-v3:7b-q4_K_M",
@@ -108,7 +112,8 @@ test("blocked profile returns clear blocking reason", () => {
   const readiness = buildLocalLlmFleetReadiness({
     provider_probes: frozenProbes({
       ollama: {
-        reachable: true,
+        reachable: false,
+        error: "ECONNREFUSED",
         installed_model_ids: ["qwen2.5:7b"],
         loaded_model_ids: [],
       },
@@ -121,7 +126,7 @@ test("blocked profile returns clear blocking reason", () => {
     prompt: "hi",
   });
   assert.equal(p.live_talk_status, "blocked");
-  assert.equal(p.blocking_reason, "model_not_loaded");
+  assert.equal(p.blocking_reason, "provider_unreachable");
   assert.ok(p.consent_phrase?.startsWith("GO: invoke local LLM via "));
 });
 

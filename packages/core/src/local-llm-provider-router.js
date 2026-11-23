@@ -180,7 +180,7 @@ function deepFreeze(value) {
 // (LM Studio shape). Conservative + honest — it never invents an allow; a name
 // the family list does not cover stays disallowed.
 function whitelistTokenFor(model) {
-  const s = typeof model === "string" ? model.trim() : "";
+  const s = model.trim();
   const lastSlash = s.lastIndexOf("/");
   return lastSlash >= 0 ? s.slice(lastSlash + 1) : s;
 }

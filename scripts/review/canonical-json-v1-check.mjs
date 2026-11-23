@@ -43,6 +43,8 @@ export const CANONICAL_JSON_V1_REGISTERED_CONSUMERS = Object.freeze([
   "packages/core/src/founder-useful-system.js",
   "packages/core/src/founder-pat-harness.js",
   "packages/mission/src/mission-corridor.js",
+  // Read-only governed inventory verifies mission and SAT evidence commitments.
+  "apps/cli/src/commands/mission-inventory.js",
   // Gate C, C3 — the disk-bound closure orchestrator and CLI derive the exact
   // prepared-effect / transaction identity with canonical JSON v1. Registration
   // is adoption review only; it does not promote the dirty candidate or Node0.

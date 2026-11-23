@@ -97,7 +97,7 @@ test("LLAMACPP_KEY is not attached to lmstudio", async () => {
   assert.equal(JSON.stringify(fetchImpl.calls[0].opts).includes(SENTINEL), false);
 });
 
-test("llamacpp models-list ids without completion_proven are not ready", () => {
+test("llamacpp models-list ids are invocation-eligible but not completion-verified", () => {
   const r = buildLocalLlmFleetReadiness({
     provider_probes: {
       llamacpp: {
@@ -115,19 +115,17 @@ test("llamacpp models-list ids without completion_proven are not ready", () => {
       DEMA_TALK_MODEL: "gemma4-12b",
     },
   });
-  assert.notEqual(r.preferred_canon_qa.route.live_talk_status, "ready");
-  assert.equal(
-    r.preferred_canon_qa.route.blocking_reason,
-    "llamacpp_completion_not_proven",
-  );
+  assert.equal(r.preferred_canon_qa.route.live_talk_status, "eligible");
+  assert.equal(r.preferred_canon_qa.route.capability_states.COMPLETION_VERIFIED, false);
+  assert.equal(r.preferred_canon_qa.route.blocking_reason, null);
   assert.equal(JSON.stringify(r).includes(SENTINEL), false);
 });
 
-test("a LLAMACPP_KEY containing a newline is not sent", async () => {
+test("a LLAMACPP_KEY containing a newline refuses before fetch", async () => {
   const fetchImpl = mockFetch({
     choices: [{ message: { content: "pong" } }],
   });
-  await invokeDemaTalkLive({
+  const result = await invokeDemaTalkLive({
     provider: "llamacpp",
     model: "gemma4-12b",
     prompt: "ping",
@@ -135,8 +133,9 @@ test("a LLAMACPP_KEY containing a newline is not sent", async () => {
     fetchImpl,
     env: { LLAMACPP_KEY: "abc\nbad" },
   });
-  assert.equal(fetchImpl.calls[0].opts.headers.Authorization, undefined);
-  assert.equal(JSON.stringify(fetchImpl.calls[0].opts).includes("abc"), false);
+  assert.equal(result.failure_class, "PRE_EFFECT_ROUTE_REJECTED");
+  assert.equal(result.reason_code, "invalid_provider_credential");
+  assert.equal(fetchImpl.calls.length, 0);
 });
 
 function readinessFetch({ completionStatus, content }) {
@@ -213,11 +212,9 @@ test("default readiness does not call the model when the models list answers", a
   assert.equal(completionCall(fetchImpl), undefined);
   assert.equal(report.probe_boundary.inference_invoked, false);
   assert.equal(report.probe_boundary.llamacpp_completion_proven, false);
-  assert.equal(report.preferred_canon_qa.route.live_talk_status, "blocked");
-  assert.equal(
-    report.preferred_canon_qa.route.blocking_reason,
-    "llamacpp_completion_not_proven",
-  );
+  assert.equal(report.preferred_canon_qa.route.live_talk_status, "eligible");
+  assert.equal(report.preferred_canon_qa.route.capability_states.COMPLETION_VERIFIED, false);
+  assert.equal(report.preferred_canon_qa.route.blocking_reason, null);
   assert.equal(JSON.stringify(report).includes(SENTINEL), false);
 });
 
@@ -231,7 +228,7 @@ test("llama.cpp readiness is not ready when the opted-in completion is refused",
   assert.equal(report.preferred_canon_qa.route.live_talk_status, "blocked");
   assert.equal(
     report.preferred_canon_qa.route.blocking_reason,
-    "llamacpp_completion_not_proven",
+    "provider_authentication_blocked",
   );
   assert.equal(report.probe_boundary.inference_invoked, true);
   assert.equal(report.probe_boundary.llamacpp_completion_proven, false);
@@ -251,4 +248,52 @@ test("llama.cpp readiness is ready only after an opted-in completion", async () 
   assert.equal(report.probe_boundary.llamacpp_completion_proven, true);
   assert.equal(JSON.stringify(report).includes(SENTINEL), false);
   assert.equal(JSON.stringify(report).includes("pong"), false);
+});
+
+test("Unsloth remains unqualified when health is live but its model API requires authentication", async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    const status = target === "http://127.0.0.1:8888/api/health" ? 200
+      : target === "http://127.0.0.1:8888/v1/models" ? 401
+        : 503;
+    return {
+      ok: status === 200, status,
+      headers: { get: () => "application/json" },
+      json: async () => status === 200 ? { status: "ok" } : {},
+    };
+  };
+  const report = await collectProbe(fetchImpl);
+  assert.ok(calls.includes("http://127.0.0.1:8888/api/health"));
+  assert.ok(calls.includes("http://127.0.0.1:8888/v1/models"));
+  const unsloth = report.providers.find(({ provider }) => provider === "unsloth");
+  assert.equal(unsloth.reachable, true);
+  assert.deepEqual(unsloth.installed_model_ids, []);
+});
+
+test("Unsloth health and model-list success do not prove a compatible chat invocation", async () => {
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    const status = target === "http://127.0.0.1:8888/api/health"
+      || target === "http://127.0.0.1:8888/v1/models" ? 200 : 503;
+    return {
+      ok: status === 200, status,
+      headers: { get: () => "application/json" },
+      json: async () => target.endsWith("/v1/models")
+        ? { data: [{ id: "qwen3:4b" }] } : { status: "ok" },
+    };
+  };
+  const report = await collectProbe(fetchImpl);
+  const unsloth = report.providers.find(({ provider }) => provider === "unsloth");
+  const candidate = report.dynamic_candidates.find(({ provider, model }) =>
+    provider === "unsloth" && model === "qwen3:4b");
+  assert.equal(unsloth.reachable, true);
+  assert.deepEqual(unsloth.installed_model_ids, ["qwen3:4b"]);
+  assert.deepEqual(unsloth.loaded_model_ids, []);
+  assert.equal(candidate.states.MODEL_SERVED, true);
+  assert.equal(candidate.states.AUTH_READY, null);
+  assert.equal(candidate.states.COMPLETION_VERIFIED, false);
+  assert.equal(candidate.states.INVOCATION_ELIGIBLE, false);
+  assert.equal(candidate.blocking_reason, "provider_api_unqualified");
 });
