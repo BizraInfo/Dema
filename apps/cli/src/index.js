@@ -245,6 +245,10 @@ Orientation:
                     no execution, pending consent preserved as pending
   dema mission verify <path> [--json]
                     Verify a mission receipt
+  dema mission inventory [status] [--root <abs>] [--mission <id>] [--json] [--preview]
+                    Metadata-only governed inventory flow and read-only runtime history
+  dema mission lease-readback --mission <id> [--dema-home <path>] [--json]
+                    Read a verified local mission outcome and route receipt without execution
   dema mission pulse <file> --claim ... --task ... --boundary ... [--json]
                     PREVIEW_ONLY local mission pulse over one named file (read-only);
                     --receipt --consent writes a preview receipt; no model/daemon/network

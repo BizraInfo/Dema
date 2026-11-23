@@ -31,6 +31,7 @@ import {
   urp0Boundary,
   urp0EventId,
   urp0MissionConsentPhrase,
+  matchesDelegatedInventory,
 } from "./urp0-kernel.js";
 import { deriveMissionResult, MISSION_PERMITTED_OPERATION } from "./urp0-mission-kernel.js";
 
@@ -160,8 +161,23 @@ function sat2(ev) {
     canonical_root: contract.canonical_root,
     contract_hash: sha256CanonicalJsonV1(contract),
   });
-  const fate = evaluateConsent({ phrase: submitted_phrase, requiredPhrase: required });
-  if (fate.accepted !== true) f.push("exact_consent_not_matched");
+  const authIndex = events.findIndex((event) => event.kind === "MISSION_AUTHORIZED"
+    && event.payload.consent_context_hash === consent_context_hash);
+  const binding = events[authIndex]?.payload.mission_lease;
+  if (binding) {
+    const prior = reduceUrp0Events(events.slice(0, authIndex));
+    const grant = events.slice(0, authIndex).find((event) =>
+      event.kind === "MISSION_LEASE_GRANTED" && event.payload.lease_id === binding.lease_id);
+    if (!prior.ok || !grant || grant.payload.exact_consent !== submitted_phrase
+        || !matchesDelegatedInventory(prior.state, binding, {
+          mission_id: contract.mission_id, path: contract.canonical_root,
+          contract_hash: sha256CanonicalJsonV1(contract), attempt_id: consent_context.nonce,
+          dispatched_at: authorized_at_iso,
+        })) f.push("delegated_consent_not_rederivable");
+  } else {
+    const fate = evaluateConsent({ phrase: submitted_phrase, requiredPhrase: required });
+    if (fate.accepted !== true) f.push("exact_consent_not_matched");
+  }
   if (consent_context.canonical_root !== contract.canonical_root) f.push("consent_root_mismatch");
   if (consent_context.permitted_operation !== MISSION_PERMITTED_OPERATION) f.push("permitted_operation_mismatch");
   if (typeof consent_context.nonce !== "string" || consent_context.nonce === "") f.push("consent_nonce_absent");

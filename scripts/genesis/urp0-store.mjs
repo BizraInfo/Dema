@@ -25,6 +25,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   realpathSync,
   renameSync,
   statSync,
@@ -36,7 +37,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { canonicalizeJsonV1 } from "../../packages/canon/src/canonical-json-v1.js";
-import { makeUrp0Event, reduceUrp0Events, URP0_GENESIS_EVENT_ID } from "../../packages/genesis/src/urp0-kernel.js";
+import { makeUrp0Event, reduceUrp0Events, URP0_GENESIS_EVENT_ID, URP0_MISSION_LEASE_EVENTS } from "../../packages/genesis/src/urp0-kernel.js";
 import {
   packetIdentityDigest,
   verifySatEvidencePacket,
@@ -94,6 +95,7 @@ function atomicWrite(path, text) {
   }
   renameSync(tmp, path);
   writeLog.push(path);
+  fsyncDirectory(dirname(path));
 }
 
 function processStartToken(pid) {
@@ -240,24 +242,61 @@ export function reconstruct(stateRootDir) {
 
 // Append one event. The kernel validates the WHOLE resulting journal before a
 // single byte is written, so an invalid transition can never reach disk.
+function appendRefusal(reason, replay = null) {
+  return { ok: false, blocked_by: [reason], event: null, replay };
+}
+
 export function appendEvent(stateRootDir, kind, payload) {
+  if (URP0_MISSION_LEASE_EVENTS.includes(kind)) return appendRefusal("mission_store_authority_required");
+  return appendLocked(stateRootDir, kind, payload);
+}
+
+export function appendMissionLeaseEvent(stateRootDir, kind, payload, { expectedHead } = {}) {
+  if (!URP0_MISSION_LEASE_EVENTS.includes(kind)) return appendRefusal("mission_lease_event_kind_invalid");
+  return appendLocked(stateRootDir, kind, payload, { expectedHead, stamp: true });
+}
+
+function appendLocked(stateRootDir, kind, input, { expectedHead, stamp = false } = {}) {
   const lock = acquireJournalLock(stateRootDir);
-  if (!lock) return { ok: false, blocked_by: ["journal_lock_busy"], event: null, replay: null };
+  if (!lock) return appendRefusal("journal_lock_busy");
+
+  // The ordered intent entries still handle cutover, but only an atomic exclusive
+  // slot may enter the critical section. A writer killed inside it leaves a hold
+  // for reconciliation. Readers may still replay the last complete journal.
+  const active = join(stateRootDir, JOURNAL_LOCK_DIRNAME, ".active-writer");
   try {
-    const events = loadEvents(stateRootDir);
-    const current = reduceUrp0Events(events);
-    if (!current.ok) {
-      return { ok: false, blocked_by: current.blocked_by, event: null, replay: current };
+    try {
+      mkdirSync(active, { mode: 0o700 });
+      writeLog.push(active);
+    } catch (error) {
+      if (error?.code === "EEXIST") return appendRefusal("journal_lock_busy");
+      throw error;
     }
-    const head = current.state?.head ?? { seq: 0, event_id: URP0_GENESIS_EVENT_ID };
-    const event = makeUrp0Event({ seq: head.seq + 1, kind, payload, prev_event: head.event_id });
-    const candidate = [...events, event];
-    const next = reduceUrp0Events(candidate);
-    if (!next.ok) {
-      return { ok: false, blocked_by: next.blocked_by, event: null, replay: next };
+    try {
+      const events = loadEvents(stateRootDir);
+      const current = reduceUrp0Events(events);
+      if (!current.ok) {
+        return { ok: false, blocked_by: current.blocked_by, event: null, replay: current };
+      }
+      if (kind === "PEER_NODE_CONNECTED" || kind === "PEER_NODE_DISCONNECTED") {
+        return appendRefusal("peer_admission_verification_required", current);
+      }
+      const head = current.state?.head ?? { seq: 0, event_id: URP0_GENESIS_EVENT_ID };
+      if (expectedHead !== undefined && head.event_id !== expectedHead) {
+        return appendRefusal("journal_head_conflict", current);
+      }
+      const payload = stamp ? { ...input, checked_at: new Date().toISOString() } : input;
+      const event = makeUrp0Event({ seq: head.seq + 1, kind, payload, prev_event: head.event_id });
+      const candidate = [...events, event];
+      const next = reduceUrp0Events(candidate);
+      if (!next.ok) {
+        return { ok: false, blocked_by: next.blocked_by, event: null, replay: next };
+      }
+      atomicWrite(journalPath(stateRootDir), `${candidate.map((e) => JSON.stringify(e)).join("\n")}\n`);
+      return { ok: true, blocked_by: [], event, replay: next };
+    } finally {
+      rmdirSync(active);
     }
-    atomicWrite(journalPath(stateRootDir), `${candidate.map((e) => JSON.stringify(e)).join("\n")}\n`);
-    return { ok: true, blocked_by: [], event, replay: next };
   } finally {
     releaseJournalLock(lock);
   }

@@ -12,13 +12,17 @@
 
 import { cpus, totalmem } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
 import { sha256CanonicalJsonV1 } from "../../packages/canon/src/sha256-canonical-json-v1.js";
 import {
   invokeLocalLLM,
   llmAdapterConsentPhraseFor,
 } from "../../packages/core/src/llm-adapter.js";
+import { evaluateMissionLeaseStep } from "../../packages/core/src/autopilot-lease-precedence.js";
+import { invokeDemaTalkLive } from "../../packages/core/src/dema-talk-loop-live.js";
+import { buildLocalLlmProviderRoute } from "../../packages/core/src/local-llm-provider-router.js";
 import { evaluateConsent } from "../../packages/fate/src/fate.js";
 import {
   URP0_HUMAN_ID,
@@ -29,6 +33,8 @@ import {
   URP0_SAT_LANES,
   URP0_TRUTH_LABEL,
   reduceUrp0Events,
+  matchesDelegatedInventory,
+  verifyMissionLeasePreview,
   urp0MissionKey,
   urp0Boundary,
 } from "../../packages/genesis/src/urp0-kernel.js";
@@ -54,6 +60,7 @@ import { activeKeyPaths } from "../../packages/receipts/src/authorship-key-store
 import { canonicaliseRoot, fingerprintTree, scanMetadataOnly } from "./urp0-scan.mjs";
 import {
   appendEvent,
+  appendMissionLeaseEvent,
   declaredWritePaths,
   journalPrefixBinding,
   loadEvents,
@@ -593,7 +600,11 @@ export async function patProposal(stateRootDir, {
 }
 
 // The bound act. Everything from here is journaled, judged and receipted.
-export function authorizeAndExecute(stateRootDir, { consent_context, phrase, now_iso }) {
+export function authorizeAndExecute(stateRootDir, input) {
+  return executeMetadataMission(stateRootDir, input);
+}
+
+function executeMetadataMission(stateRootDir, { consent_context, phrase, now_iso }, delegation) {
   const blocked = [];
   // Mark the write log here: everything after this point is a write THIS mission
   // performed, and SAT-4 judges exactly that set.
@@ -624,6 +635,11 @@ export function authorizeAndExecute(stateRootDir, { consent_context, phrase, now
     limits,
     proposal_binding: consent_context.proposal_binding ?? null,
   });
+  if (consent_context.contract_hash !== contract.contract_hash) return refuse(["mission_contract_digest_mismatch"]);
+  if (delegation && !matchesDelegatedInventory(state0.replay.state, delegation, {
+    mission_id: consent_context.mission_id, path: canon.canonical_root, contract_hash: contract.contract_hash,
+    attempt_id: consent_context.nonce, dispatched_at: now_iso,
+  })) return refuse(["delegated_mission_permit_mismatch"]);
   const consent = buildConsentContext({
     mission_id: consent_context.mission_id,
     canonical_root: canon.canonical_root,
@@ -646,7 +662,8 @@ export function authorizeAndExecute(stateRootDir, { consent_context, phrase, now
   if (issued > acting) return refuse(["consent_issued_in_future"]);
   if (acting > expires) return refuse(["consent_expired"]);
 
-  const fate = evaluateConsent({ phrase, requiredPhrase: consent.required_phrase });
+  const fate = delegation ? { accepted: true, verdict: "MISSION_LEASE_BOUND" }
+    : evaluateConsent({ phrase, requiredPhrase: consent.required_phrase });
 
   // The attempt id IS the consent nonce: one card, one attempt, one outcome.
   const attempt_id = consent.context.nonce;
@@ -693,7 +710,8 @@ export function authorizeAndExecute(stateRootDir, { consent_context, phrase, now
     mission_id: consent_context.mission_id,
     attempt_id,
     consent_context_hash: consent.consent_context_hash,
-    exact_phrase_matched: true,
+    exact_phrase_matched: !delegation,
+    ...(delegation ? { mission_lease: delegation } : {}),
     authorized_at_iso: now_iso,
     consent_receipt_hash,
   });
@@ -1224,4 +1242,391 @@ export function bindWorldCellSystemPlane(stateRootDir, { authority_source_sha256
     human_id: "HUMAN-0", founder_authority_inherited: false,
     authority_source_sha256, root_bindings, bound_at: now_iso,
   });
+}
+
+// A persisted campaign preview is the only operator grant input. Revalidate its
+// canonical commitment and journal preimage immediately before the CAS append.
+export function grantMissionLease(stateRootDir, { previewPath, phrase } = {}) {
+  if (typeof previewPath !== "string" || !previewPath) {
+    return { ok: false, blocked_by: ["mission_lease_preview_required"] };
+  }
+  let preview;
+  try {
+    preview = JSON.parse(readStableFileObject(previewPath).bytes.toString("utf8"));
+  } catch {
+    return { ok: false, blocked_by: ["mission_lease_preview_missing_or_unreadable"] };
+  }
+  const verified = verifyMissionLeasePreview(preview);
+  if (!verified.ok) return { ok: false, blocked_by: [...verified.blocked_by] };
+  if (!preview.source_binding) return { ok: false, blocked_by: ["mission_preview_source_binding_required"] };
+  const absolutePreviewPath = resolve(previewPath);
+  let previewDirectory;
+  try {
+    previewDirectory = realpathSync(dirname(absolutePreviewPath));
+  } catch {
+    return { ok: false, blocked_by: ["mission_lease_preview_missing_or_unreadable"] };
+  }
+  const pathParts = previewDirectory.split(sep).filter(Boolean);
+  const campaignIndex = pathParts.lastIndexOf(".node0-campaign");
+  if (previewDirectory !== dirname(absolutePreviewPath) || campaignIndex < 0
+      || pathParts[campaignIndex + 1] !== preview.source_binding.campaign_id
+      || pathParts[campaignIndex + 2] !== "artifacts"
+      || previewDirectory !== preview.source_binding.campaign_artifacts_dir
+      || basename(absolutePreviewPath) !== `${preview.body.mission_id}-${preview.preview_commitment.slice(7)}.json`) {
+    return { ok: false, blocked_by: ["mission_lease_preview_outside_campaign_artifacts"] };
+  }
+  if (phrase !== preview.required_phrase) {
+    return { ok: false, blocked_by: ["exact_mission_lease_consent_required"] };
+  }
+
+  let current;
+  let stateRootPath;
+  try {
+    ({ replay: current } = reconstruct(stateRootDir));
+    stateRootPath = realpathSync(resolve(stateRootDir));
+  } catch {
+    return { ok: false, blocked_by: ["mission_preview_journal_unreadable"] };
+  }
+  if (!current.ok) return { ok: false, blocked_by: [...current.blocked_by] };
+  const head = current.state?.head ?? { seq: 0, event_id: "GENESIS" };
+  const expected = preview.expected_journal;
+  if (stateRootPath !== expected.state_root_path || head.seq !== expected.seq
+      || head.event_id !== expected.event_id || current.state_root !== expected.state_root) {
+    return { ok: false, blocked_by: ["mission_preview_stale_journal_head"] };
+  }
+
+  const appended = appendMissionLeaseEvent(stateRootDir, "MISSION_LEASE_GRANTED", {
+    lease_id: verified.card.lease_id, plan: verified.card.body, exact_consent: phrase,
+  }, { expectedHead: expected.event_id });
+  if (appended.blocked_by?.includes("journal_head_conflict")) {
+    return { ...appended, blocked_by: ["mission_preview_stale_journal_head"] };
+  }
+  return appended;
+}
+
+export function revokeMissionLease(stateRootDir, { leaseId, phrase }) {
+  return appendMissionLeaseEvent(stateRootDir, "MISSION_LEASE_REVOKED", {
+    lease_id: leaseId, exact_consent: phrase,
+  });
+}
+
+export function readMissionLease(stateRootDir, leaseId) {
+  const { replay } = reconstruct(stateRootDir);
+  const record = replay.state?.mission_leases?.[leaseId];
+  if (!replay.ok || !record) return { ok: false, blocked_by: replay.ok ? ["mission_lease_unknown"] : replay.blocked_by };
+  const unresolved = record.body.steps
+    .filter(({ id }) => record.permits[id]?.status === "OUTCOME_UNCERTAIN")
+    .map(({ id }) => ({ step_id: id, permit_id: record.permits[id].permit_id,
+      dispatched_at: record.permits[id].dispatch_at }));
+  return { ok: true, record, unresolved, state_root: replay.state_root };
+}
+
+function verifiedPermitArtifact(stateRootDir, permit) {
+  const body = readArtifact(stateRootDir, attemptArtifactName("mission-lease-result", permit.permit_id));
+  return body && hashOf(body) === permit.result_hash ? body : null;
+}
+
+function missionRouteSummary(stateRootDir, record) {
+  const patSteps = record.body.steps.filter(({ role }) => role === "PAT");
+  const groups = new Map();
+  for (const step of patSteps) {
+    const groupId = step.route_group ?? step.id;
+    const groupKey = step.route_group === undefined ? `step:${step.id}` : `route:${step.route_group}`;
+    let group = groups.get(groupKey);
+    if (!group) {
+      const [provider, model] = step.model.split("/");
+      group = { group_id: groupId, route_group: step.route_group ?? null,
+        requested_preferred_route: { provider, base_url: step.endpoint,
+          port: Number(new URL(step.endpoint).port), model }, route_attempts: [] };
+      groups.set(groupKey, group);
+    }
+    const permit = record.permits[step.id];
+    if (permit?.status === "SETTLED") {
+      const result = verifiedPermitArtifact(stateRootDir, permit);
+      if (result?.route_attempt) group.route_attempts.push({ ...result.route_attempt, receipt_hash: permit.result_hash });
+    } else if (permit?.status === "OUTCOME_UNCERTAIN") {
+      const [provider, model] = step.model.split("/");
+      group.route_attempts.push({ step_id: step.id, classification: "OUTCOME_UNCERTAIN", provider,
+        base_url: step.endpoint, model: step.model.slice(provider.length + 1),
+        port: Number(new URL(step.endpoint).port),
+        reason_code: "post_dispatch_outcome_unknown", http_status: null,
+        ...(step.route_group ? { route_group: step.route_group } : {}) });
+    }
+  }
+  const route_groups = [...groups.values()].map((group) => {
+    const fulfilled = group.route_attempts.find(({ classification }) => classification === "COMPLETION_VERIFIED");
+    return { ...group, fulfilled_by_route: fulfilled ? { provider: fulfilled.provider,
+      base_url: fulfilled.base_url, port: fulfilled.port, model: fulfilled.model,
+      response_sha256: fulfilled.response_sha256, receipt_hash: fulfilled.receipt_hash } : null };
+  });
+  const single = route_groups.length === 1 ? route_groups[0] : null;
+  return {
+    requested_preferred_route: single?.requested_preferred_route ?? null,
+    route_attempts: route_groups.flatMap(({ route_attempts }) => route_attempts),
+    fulfilled_by_route: single?.fulfilled_by_route ?? null,
+    route_groups,
+  };
+}
+
+export function readMissionLeaseOutcome(stateRootDir, missionId) {
+  const { replay } = reconstruct(stateRootDir);
+  if (!replay.ok) return { ok: false, blocked_by: [...replay.blocked_by] };
+  const matches = Object.entries(replay.state?.mission_leases ?? {})
+    .filter(([, record]) => record.body?.mission_id === missionId);
+  if (matches.length !== 1) return { ok: false, blocked_by: ["mission_lease_unknown_or_ambiguous"] };
+
+  const [leaseId, record] = matches[0];
+  const permitReceipts = [];
+  for (const step of record.body.steps) {
+    const permit = record.permits[step.id];
+    if (permit?.status !== "SETTLED") continue;
+    const artifact = verifiedPermitArtifact(stateRootDir, permit);
+    if (!artifact) return { ok: false, blocked_by: ["settled_mission_result_unverifiable"] };
+    permitReceipts.push({ step_id: step.id, role: step.role, permit_id: permit.permit_id,
+      result_hash: permit.result_hash, receipt_hash: artifact.receipt_hash ?? null,
+      route_attempt: artifact.route_attempt ?? null });
+  }
+
+  const routes = missionRouteSummary(stateRootDir, record);
+  const stepsSettled = record.body.steps.every((step) => record.permits[step.id]?.status === "SETTLED"
+    || record.skipped_steps?.[step.id]);
+  const unresolved = record.body.steps.filter((step) => record.permits[step.id]?.status === "OUTCOME_UNCERTAIN")
+    .map((step) => step.id);
+  const routesFulfilled = routes.route_groups.every((group) => group.fulfilled_by_route !== null);
+  const outcome = unresolved.length ? "OUTCOME_UNCERTAIN"
+    : stepsSettled && routesFulfilled ? "COMPLETION_VERIFIED"
+      : stepsSettled ? "FAILED_SAFE" : "INCOMPLETE";
+  const successfulAttempt = routes.route_attempts.find(({ classification }) => classification === "COMPLETION_VERIFIED");
+  const answerArtifact = successfulAttempt && permitReceipts.find(({ step_id }) => step_id === successfulAttempt.step_id);
+  const metadataReceipt = permitReceipts.find(({ role, receipt_hash }) => role === "DEMA" && receipt_hash);
+  const expiryMs = Date.parse(record.body.expires_at);
+  const leaseStatus = record.revoked_at ? "REVOKED"
+    : Number.isFinite(expiryMs) ? (Date.now() >= expiryMs ? "EXPIRED" : "ACTIVE") : "UNKNOWN";
+
+  return {
+    ok: true,
+    mission_id: missionId,
+    lease_id: leaseId,
+    authorized_operation: record.body.scope,
+    outcome,
+    lease_status: leaseStatus,
+    answer: answerArtifact ? verifiedPermitArtifact(stateRootDir, record.permits[answerArtifact.step_id])?.suggestion ?? null : null,
+    requested_preferred_route: routes.requested_preferred_route,
+    route_attempts: routes.route_attempts,
+    fulfilled_by_route: routes.fulfilled_by_route,
+    response_sha256: routes.fulfilled_by_route?.response_sha256 ?? null,
+    receipt_hash: metadataReceipt?.receipt_hash ?? null,
+    permit_receipts: permitReceipts,
+    journal: { seq: replay.state.head.seq, event_id: replay.state.head.event_id, state_root: replay.state_root },
+    read_only: true,
+    authority_restored: false,
+    model_invocation_performed: false,
+    next_useful_action: outcome === "COMPLETION_VERIFIED"
+      ? "Review the verified answer and receipt; this readback performs no inference and grants no authority."
+      : outcome === "OUTCOME_UNCERTAIN"
+        ? "Stop and reconcile the uncertain permit before any retry."
+        : "Review the incomplete or failed mission; a new effect requires a valid mission grant.",
+  };
+}
+
+function missionAuthorizationFor(stateRootDir, leaseId, binding, step, exactConsent) {
+  return {
+    validate: async ({ provider, model, endpoint, prompt }) => {
+      const current = readMissionLease(stateRootDir, leaseId);
+      if (!current.ok || current.record.revoked_at || Date.now() >= Date.parse(current.record.body.expires_at)
+          || current.unresolved.length !== 1 || current.unresolved[0].step_id !== step.id) {
+        return { authorized: false };
+      }
+      const storedStep = current.record.body.steps.find(({ id }) => id === binding.step_id);
+      const permit = current.record.permits[binding.step_id];
+      const grant = loadEvents(stateRootDir).find((event) =>
+        event.kind === "MISSION_LEASE_GRANTED" && event.payload.lease_id === leaseId);
+      const route = buildLocalLlmProviderRoute({ provider, model, prompt, env: { [MISSION_PROVIDER_ENDPOINT_ENV[provider]]: step.endpoint } });
+      const modelId = `${provider}/${model}`;
+      const authorized = permit?.permit_id === binding.permit_id && permit.status === "OUTCOME_UNCERTAIN"
+        && storedStep?.role === "PAT" && storedStep.model === modelId && storedStep.prompt === prompt
+        && current.record.body.allowed_local_models.includes(modelId)
+        && route.router_status === "preview_ready" && route.model_allowed && route.target_is_localhost
+        && new URL(endpoint).origin === step.endpoint && grant?.payload.exact_consent === exactConsent;
+      return authorized ? { authorized: true, exact_consent: grant.payload.exact_consent } : { authorized: false };
+    },
+  };
+}
+
+async function missionLeaseTransition(stateRootDir, kind, payload) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = appendMissionLeaseEvent(stateRootDir, kind, payload);
+    if (!result.blocked_by.includes("journal_lock_busy") || attempt === 2) return result;
+    await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));
+  }
+}
+
+const MISSION_PROVIDER_ENDPOINT_ENV = Object.freeze({
+  llamacpp: "DEMA_LLAMACPP_URL", lmstudio: "DEMA_LM_STUDIO_URL",
+  ollama: "DEMA_OLLAMA_URL", unsloth: "DEMA_UNSLOTH_URL",
+});
+
+export async function runMissionLease(stateRootDir, leaseId, { fetchImpl, env = process.env } = {}) {
+  const results = [];
+  const halt = (blocked_by, extra = {}, record = null) => ({ ok: false, blocked_by, results,
+    ...(record ? missionRouteSummary(stateRootDir, record) : {}), ...extra });
+  const start = readMissionLease(stateRootDir, leaseId);
+  if (!start.ok) return halt(start.blocked_by);
+  const lease = start.record;
+  const steps = lease.body.steps;
+  const routeGroup = (step) => step.role === "PAT" ? step.route_group ?? step.id : null;
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index];
+    const current = readMissionLease(stateRootDir, leaseId);
+    if (!current.ok) return halt(current.blocked_by);
+    if (current.unresolved.length) {
+      return halt(["OUTCOME_UNCERTAIN"], { unresolved: current.unresolved, automatic_retry: false }, current.record);
+    }
+    if (step.role === "PAT" && step.route_group !== undefined) {
+      const fulfilledPrior = steps.slice(0, index).find((prior) => prior.role === "PAT"
+        && prior.route_group === step.route_group
+        && current.record.permits[prior.id]?.status === "SETTLED"
+        && verifiedPermitArtifact(stateRootDir, current.record.permits[prior.id])
+          ?.route_attempt?.classification === "COMPLETION_VERIFIED");
+      if (fulfilledPrior) {
+        if (!current.record.skipped_steps?.[step.id]) {
+          const priorPermit = current.record.permits[fulfilledPrior.id];
+          const skipped = await missionLeaseTransition(stateRootDir, "MISSION_STEP_SKIPPED", {
+            lease_id: leaseId, step_id: step.id, reason_code: "preferred_route_completed",
+            satisfied_by_step_id: fulfilledPrior.id, satisfied_result_hash: priorPermit.result_hash,
+          });
+          if (!skipped.ok) return halt(skipped.blocked_by, {}, current.record);
+        }
+        results.push({ step_id: step.id, role: step.role, route_skipped: true,
+          reason_code: "preferred_route_completed", satisfied_by_step_id: fulfilledPrior.id });
+        continue;
+      }
+    }
+    let permit = current.record.permits[step.id];
+    if (permit?.status === "SETTLED") {
+      const artifact = verifiedPermitArtifact(stateRootDir, permit);
+      if (!artifact) return halt(["settled_mission_result_unverifiable"], { automatic_retry: false }, current.record);
+      results.push(artifact);
+      continue;
+    }
+
+    const reasons = evaluateMissionLeaseStep(current.record, step.id, Date.now(), { reserve: !permit });
+    if (reasons) return halt([reasons], {}, current.record);
+    let route, modelEnv;
+    if (step.role === "DEMA") {
+      const card = missionConsentCard(stateRootDir, { root: step.path, mission_id: lease.body.mission_id,
+        now_iso: new Date().toISOString() });
+      if (!card.ok) return halt(card.blocked_by);
+      if (card.contract.canonical_root !== step.path || card.contract_hash !== step.contract_hash) {
+        return halt(["mission_contract_digest_or_workspace_mismatch"]);
+      }
+    } else if (step.role === "PAT") {
+      const [provider, model] = step.model.split("/");
+      // Exact provider/model from the lease. Do not import ambient credentials or
+      // endpoint overrides into a delegated call.
+      modelEnv = { ...env, [MISSION_PROVIDER_ENDPOINT_ENV[provider]]: step.endpoint };
+      route = buildLocalLlmProviderRoute({ provider, model, prompt: step.prompt, env: modelEnv });
+      if (route.router_status !== "preview_ready" || route.selected_provider !== provider
+          || route.model !== model || !route.model_allowed || route.prompt_too_long || !route.target_is_localhost
+          || new URL(route.provider_base_url).origin !== step.endpoint) {
+        return halt(["mission_local_model_out_of_scope"], {}, current.record);
+      }
+    }
+    const bound = { lease_id: leaseId, step_id: step.id };
+    if (!permit) {
+      const issued = await missionLeaseTransition(stateRootDir, "MISSION_PERMIT_ISSUED", bound);
+      if (!issued.ok) return halt(issued.blocked_by);
+      permit = issued.replay.state.mission_leases[leaseId].permits[step.id];
+    }
+    const binding = { ...bound, permit_id: permit.permit_id };
+    const dispatched = await missionLeaseTransition(stateRootDir, "MISSION_PERMIT_DISPATCHED", binding);
+    if (!dispatched.ok) return halt(dispatched.blocked_by, { automatic_retry: false });
+
+    try {
+      let artifact;
+      if (step.role === "DEMA") {
+        const stamp = dispatched.event.payload.checked_at;
+        const consent = buildConsentContext({
+          mission_id: lease.body.mission_id, canonical_root: step.path, contract_hash: step.contract_hash,
+          nonce: permit.permit_id, created_at_iso: stamp,
+          expires_at_iso: new Date(Math.min(Date.parse(lease.body.expires_at),
+            Date.parse(stamp) + CONSENT_WINDOW_SECONDS * 1000)).toISOString(),
+        });
+        const grant = loadEvents(stateRootDir).find((event) =>
+          event.kind === "MISSION_LEASE_GRANTED" && event.payload.lease_id === leaseId);
+        const report = executeMetadataMission(stateRootDir, {
+          consent_context: consent.context, phrase: grant?.payload.exact_consent, now_iso: stamp,
+        }, binding);
+        if (!report.ok) return halt(["OUTCOME_UNCERTAIN", ...report.blocked_by], { automatic_retry: false });
+        artifact = { step_id: step.id, role: step.role, receipt_hash: report.receipt_hash,
+          result_hash: report.result_hash };
+      } else if (step.role === "PAT") {
+        const [provider, model] = step.model.split("/");
+        const grant = loadEvents(stateRootDir).find((event) =>
+          event.kind === "MISSION_LEASE_GRANTED" && event.payload.lease_id === leaseId);
+        const exactConsent = grant?.payload.exact_consent;
+        const missionAuthorization = missionAuthorizationFor(stateRootDir, leaseId, binding, step, exactConsent);
+        const reply = await invokeDemaTalkLive({ provider: route.selected_provider, model: route.model,
+          prompt: step.prompt, consentPhrase: exactConsent, timeoutMs: step.timeout_ms,
+          missionAuthorization, env: modelEnv, fetchImpl });
+        const classification = reply.failure_class === "PRE_EFFECT_ROUTE_REJECTED"
+          ? "PRE_EFFECT_ROUTE_REJECTED" : reply.invocation_status === "completed"
+            && reply.boundary?.model_invocation_performed === true ? "COMPLETION_VERIFIED" : null;
+        const route_attempt = { step_id: step.id, classification, provider, base_url: step.endpoint,
+          port: Number(new URL(step.endpoint).port), model, reason_code: reply.reason_code,
+          http_status: reply.http_status, response_sha256: reply.response_sha256,
+          ...(step.route_group ? { route_group: step.route_group } : {}) };
+        if (classification === "PRE_EFFECT_ROUTE_REJECTED") {
+          artifact = { step_id: step.id, role: step.role, authority_source: "MISSION_LEASE",
+            route_attempt, error_reason: reply.error_reason };
+        } else if (classification === "COMPLETION_VERIFIED") {
+          artifact = { step_id: step.id, role: step.role, authority_source: "MISSION_LEASE",
+            provider: reply.provider, model: reply.model, suggestion: reply.response_text_preview, route_attempt };
+        } else {
+          const [provider, model] = step.model.split("/");
+          return halt(["OUTCOME_UNCERTAIN", "mission_pat_completion_not_verified"],
+            { automatic_retry: false, route_diagnostic: { durable: false, step_id: step.id,
+              classification: "OUTCOME_UNCERTAIN", provider, base_url: step.endpoint, model,
+              reason_code: reply.reason_code ?? "completion_not_verified", http_status: reply.http_status ?? null,
+              automatic_retry: false } }, readMissionLease(stateRootDir, leaseId).record);
+        }
+      } else {
+        const { replay } = reconstruct(stateRootDir);
+        if (!replay.ok) return halt(["OUTCOME_UNCERTAIN", ...replay.blocked_by], { automatic_retry: false });
+        const inventories = lease.body.steps.filter(({ role }) => role === "DEMA");
+        const recorded = replay.state.mission_leases[leaseId];
+        for (const inventory of inventories) {
+          const attempt = recorded.permits[inventory.id].permit_id;
+          const mission = replay.state.missions[urp0MissionKey(lease.body.mission_id, attempt)];
+          const result = verifiedPermitArtifact(stateRootDir, recorded.permits[inventory.id]);
+          const packet = readSatEvidencePacket(stateRootDir, { mission_id: lease.body.mission_id, attempt_id: attempt });
+          if (mission?.status !== "RECEIPTED" || !result || mission.receipt_hash !== result.receipt_hash
+              || !packet.ok || packet.packet.judgment.admissible !== true
+              || packet.packet.judgment.judgment_hash !== mission.judgment_hash) {
+            return halt(["OUTCOME_UNCERTAIN", "mission_sat_readback_mismatch"], { automatic_retry: false });
+          }
+        }
+        artifact = { step_id: step.id, role: step.role, inventories_verified: inventories.length,
+          observed_state_root: replay.state_root };
+      }
+      writeArtifact(stateRootDir, attemptArtifactName("mission-lease-result", permit.permit_id), artifact);
+      const settled = await missionLeaseTransition(stateRootDir, "MISSION_PERMIT_SETTLED", {
+        ...binding, result_hash: hashOf(artifact),
+        ...(artifact.route_attempt ? { outcome: artifact.route_attempt.classification } : {}),
+      });
+      if (!settled.ok) return halt(["OUTCOME_UNCERTAIN", ...settled.blocked_by], { automatic_retry: false });
+      results.push(artifact);
+      if (artifact.route_attempt?.classification === "PRE_EFFECT_ROUTE_REJECTED"
+          && !steps.slice(index + 1).some((next) => next.role === "PAT"
+            && routeGroup(next) === routeGroup(step))) {
+        return halt(["ROUTE_POOL_EXHAUSTED"], {}, settled.replay.state.mission_leases[leaseId]);
+      }
+    } catch {
+      return halt(["OUTCOME_UNCERTAIN", "mission_effect_or_persistence_failed"],
+        { automatic_retry: false }, readMissionLease(stateRootDir, leaseId).record);
+    }
+  }
+  const final = readMissionLease(stateRootDir, leaseId);
+  return { ok: true, blocked_by: [], lease_id: leaseId, results,
+    ...(final.ok ? missionRouteSummary(stateRootDir, final.record) : {}), human_evaluation_required: true };
 }

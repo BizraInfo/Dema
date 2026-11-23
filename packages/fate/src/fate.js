@@ -116,6 +116,7 @@ function buildAdmissionVerdict({ status, input, checks, blockedBy, testOnly }) {
     action_commitment: typeof input?.action_commitment === "string" ? input.action_commitment : null,
     human_grant_ref: typeof grant.grant_ref === "string" ? grant.grant_ref : null,
     human_grant_class: typeof grant.grant_class === "string" ? grant.grant_class : null,
+    human_grant_expires_at: typeof grant.expires_at === "string" ? grant.expires_at : null,
     protected_acts: Array.isArray(input?.protected_acts) ? [...input.protected_acts] : [],
     policy: {
       version: typeof policy.version === "string" ? policy.version : null,
@@ -137,7 +138,13 @@ function buildAdmissionVerdict({ status, input, checks, blockedBy, testOnly }) {
  * Evaluate an already-structured effect proposal. This is policy admission,
  * not consent collection, execution, or proof of effect completion.
  */
-export function evaluateEffectAdmission(input = {}) {
+export function isCurrentGrantExpiry(expiresAt, nowMs) {
+  if (typeof expiresAt !== "string" || !Number.isFinite(nowMs)) return false;
+  const expiry = Date.parse(expiresAt);
+  return Number.isFinite(expiry) && new Date(expiry).toISOString() === expiresAt && nowMs < expiry;
+}
+
+export function evaluateEffectAdmission(input = {}, { nowMs = Date.now() } = {}) {
   const normalized = normalizeAdmissionInput(input);
   const grant = isRecord(normalized?.human_grant) ? normalized.human_grant : {};
   const policy = isRecord(normalized?.policy) ? normalized.policy : {};
@@ -169,11 +176,9 @@ export function evaluateEffectAdmission(input = {}) {
     check("policy_identity", policy.version === FATE_EFFECT_POLICY.version && policy.digest === FATE_EFFECT_POLICY_DIGEST, "unknown_policy"),
   ];
 
-  if (grant.expires_at !== undefined) {
-    const evaluatedAt = Date.parse(grant.evaluated_at ?? "");
-    const expiresAt = Date.parse(grant.expires_at);
-    checks.push(check("grant_freshness", Number.isFinite(evaluatedAt) && Number.isFinite(expiresAt) && expiresAt > evaluatedAt, "human_grant_expired_or_unbound"));
-  }
+  // The verifier supplies the evaluation time. A timestamp inside the submitted grant has no authority.
+  checks.push(check("grant_freshness", isCurrentGrantExpiry(grant.expires_at, nowMs),
+    "human_grant_expired_or_unbound"));
 
   const blockedBy = failureReasons(checks);
   const status = blockedBy.length === 0 ? "ADMITTED" : "REFUSED";
@@ -187,7 +192,7 @@ export function evaluateEffectAdmission(input = {}) {
 }
 
 /** Execute-phase correspondence check. It never executes an effect. */
-export function validateEffectAdmissionForExecution({ admission, proposal } = {}) {
+export function validateEffectAdmissionForExecution({ admission, proposal } = {}, { nowMs = Date.now() } = {}) {
   if (!isRecord(admission) || admission.schema !== FATE_EFFECT_ADMISSION_SCHEMA) {
     return Object.freeze({ ok: false, blocked_by: ["fate_verdict_missing"] });
   }
@@ -201,7 +206,7 @@ export function validateEffectAdmissionForExecution({ admission, proposal } = {}
   if (grant.attested_by !== "MUMU") {
     return Object.freeze({ ok: false, blocked_by: ["human_grant_not_attested"] });
   }
-  const recomputed = evaluateEffectAdmission(proposal);
+  const recomputed = evaluateEffectAdmission(proposal, { nowMs });
   const mismatches = [];
   if (recomputed.status !== "ADMITTED") mismatches.push("fate_recomputation_refused");
   if (recomputed.verdict_ref !== admission.verdict_ref) mismatches.push("fate_verdict_stale");

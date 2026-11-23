@@ -1,3 +1,6 @@
+import { buildMissionLeasePreview, verifyMissionLeasePreview } from "../../../../packages/genesis/src/urp0-kernel.js";
+import { readStableFileObject, reconstruct } from "../../../../scripts/genesis/urp0-store.mjs";
+import { readMissionLeaseOutcome } from "../../../../scripts/genesis/urp0-runtime.mjs";
 import { createNode0Adapter } from "../../../../packages/node-adapter/src/node0-adapter.js";
 import {
   buildHealthSnapshot,
@@ -94,6 +97,7 @@ import {
 import { loadPublicKey } from "../../../../packages/receipts/src/authorship-key-store.js";
 import { verifyAnchorLog } from "../../../../packages/core/src/chain-anchor.js";
 import { sha256CanonicalJsonV1 } from "../../../../packages/canon/src/sha256-canonical-json-v1.js";
+import { canonicalizeJsonV1 } from "../../../../packages/canon/src/canonical-json-v1.js";
 import { evaluateVerificationAdmission } from "../../../../packages/core/src/verification-admission.js";
 import { buildPreviewBoundary } from "../../../../packages/core/src/boundary-schema.js";
 import {
@@ -104,12 +108,12 @@ import { statusWithLocalIdentity } from "../lib/status-identity.js";
 
 // NODE0-LOCAL-MISSION-HARNESS-PREVIEW-1A — `dema mission pulse <file>` effect layer.
 import {
-  mkdir, open as openFile, readFile as readFileFs, readdir, realpath, rename, stat, writeFile,
+  link as linkFile, mkdir, open as openFile, readFile as readFileFs, readdir, realpath, rename, stat, unlink, writeFile,
 } from "node:fs/promises";
 import { unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, isAbsolute, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { basename, dirname, join, isAbsolute, resolve, sep } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import { generateEd25519Keypair } from "../../../../packages/receipts/src/authorship-signature.js";
 import { buildNode0ProofChainLinkPayload } from "../../../../packages/core/src/node0-proof-chain-link.js";
 import { signChainHead, NODE0_SIGNED_CHAIN_HEAD_GO_PHRASE } from "../../../../packages/core/src/node0-signed-chain-head.js";
@@ -269,6 +273,80 @@ const adapter = createNode0Adapter();
 function argValue(argv, name) {
   const index = argv.indexOf(name);
   return index >= 0 ? argv[index + 1] : undefined;
+}
+
+function renderMissionLeaseOutcome(result) {
+  if (!result.ok) return `Mission readback unavailable · ${result.blocked_by.join(", ")}`;
+  const route = value => value
+    ? `${JSON.stringify(value.provider)}/${JSON.stringify(value.model)} at ${JSON.stringify(value.base_url)}:${value.port}`
+    : "none";
+  const attempts = (result.route_attempts ?? []).map((attempt, index) => [
+    `  ${index + 1}. ${route(attempt)} · ${attempt.classification}`,
+    `     reason=${attempt.reason_code ?? "unknown"}; HTTP=${attempt.http_status ?? "none"}`,
+    ...(attempt.receipt_hash ? [`     route receipt=${attempt.receipt_hash}`] : []),
+  ].join("\n"));
+  return [
+    `Mission result · ${result.outcome}`,
+    `  Mission: ${result.mission_id}`,
+    `  Authorized operation: ${JSON.stringify(result.authorized_operation)}`,
+    `  Lease: ${result.lease_status} · authority restored: no`,
+    `  Preferred route: ${route(result.requested_preferred_route)}`,
+    "  Route attempts:",
+    ...(attempts.length ? attempts : ["  none recorded"]),
+    `  Fulfilled by: ${route(result.fulfilled_by_route)}`,
+    `  Answer: ${JSON.stringify(result.answer)}`,
+    `  Response SHA-256: ${result.response_sha256 ?? "UNKNOWN"}`,
+    `  Mission receipt: ${result.receipt_hash ?? "UNKNOWN"}`,
+    `  Journal: seq=${result.journal.seq} event=${result.journal.event_id}`,
+    "  Readback: read-only · no inference · no authority restored",
+    `  Next: ${result.next_useful_action}`,
+  ].join("\n");
+}
+
+function campaignArtifactDir(dir, campaignId) {
+  const parts = dir.split(sep).filter(Boolean);
+  const index = parts.lastIndexOf(".node0-campaign");
+  return index >= 0 && parts[index + 1] === campaignId && parts[index + 2] === "artifacts";
+}
+
+async function persistMissionLeasePreview(dir, preview) {
+  const realDir = await realpath(dir);
+  if (!campaignArtifactDir(realDir, preview.source_binding.campaign_id)
+      || realDir !== preview.source_binding.campaign_artifacts_dir) {
+    throw new Error("mission_preview_outside_campaign_artifacts");
+  }
+  const path = join(realDir, `${preview.body.mission_id}-${preview.preview_commitment.slice(7)}.json`);
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  const bytes = canonicalizeJsonV1(preview);
+  try {
+    const file = await openFile(temporary, "wx", 0o600);
+    try {
+      await file.writeFile(bytes, "utf8");
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await linkFile(temporary, path);
+    await unlink(temporary);
+    const directory = await openFile(realDir, "r");
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    if (error?.code !== "EEXIST") throw error;
+  }
+  const persistedBytes = readStableFileObject(path).bytes.toString("utf8");
+  const persisted = JSON.parse(persistedBytes);
+  if (!verifyMissionLeasePreview(persisted).ok
+      || persisted.preview_commitment !== preview.preview_commitment
+      || persistedBytes !== canonicalizeJsonV1(preview)
+      || sha256CanonicalJsonV1(persisted) !== sha256CanonicalJsonV1(preview)) {
+    throw new Error("mission_preview_readback_mismatch");
+  }
+  return path;
 }
 
 // Build an ephemeral composition reference (preview): a fresh signed genesis anchor composed with the
@@ -700,6 +778,70 @@ const DEFAULT_REPLAY_MISSION = Object.freeze({
 
 export async function cmd_mission(ctx) {
   const { argv, subcommand } = ctx;
+  if (subcommand === "inventory") {
+    const { cmd_mission_inventory } = await import("./mission-inventory.js");
+    return cmd_mission_inventory(ctx);
+  }
+  if (subcommand === "lease-readback") {
+    const missionId = argValue(argv, "--mission");
+    const demaHome = argValue(argv, "--dema-home") ?? process.env.DEMA_HOME ?? join(homedir(), ".dema");
+    const result = readMissionLeaseOutcome(join(demaHome, "genesis", "urp0"), missionId);
+    console.log(argv.includes("--json") ? JSON.stringify(result, null, 2) : renderMissionLeaseOutcome(result));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  if (subcommand === "lease-preview") {
+    let plan = null;
+    try {
+      plan = JSON.parse(argValue(argv, "--plan-json") ?? "null");
+    } catch {
+      // Invalid inputs never cause a lease, journal write, or model call.
+    }
+    const stateRootArg = argValue(argv, "--state-root");
+    const persistDir = argValue(argv, "--persist-dir");
+    const campaignId = argValue(argv, "--campaign-id");
+    const sourceRevision = argValue(argv, "--source-revision");
+    const candidatePatchSha256 = argValue(argv, "--candidate-patch-sha256");
+    if (!plan || !stateRootArg || !persistDir || !campaignId || !sourceRevision || !candidatePatchSha256) {
+      console.log(JSON.stringify({ ok: false, blocked_by: ["mission_preview_binding_required"] }));
+      process.exitCode = 1;
+      return;
+    }
+    let preview;
+    let previewPath;
+    try {
+      const stateRootPath = await realpath(resolve(stateRootArg));
+      const realPersistDir = await realpath(resolve(persistDir));
+      if (!campaignArtifactDir(realPersistDir, campaignId)) {
+        throw new Error("mission_preview_outside_campaign_artifacts");
+      }
+      const { replay } = reconstruct(stateRootPath);
+      if (!replay.ok) throw new Error("mission_preview_journal_invalid");
+      const head = replay.state?.head ?? { seq: 0, event_id: "GENESIS" };
+      preview = buildMissionLeasePreview(plan, {
+        expectedJournal: {
+          state_root_path: stateRootPath,
+          seq: head.seq,
+          event_id: head.event_id,
+          state_root: replay.state_root,
+        },
+        sourceBinding: {
+          campaign_id: campaignId,
+          source_revision: sourceRevision,
+          candidate_patch_sha256: candidatePatchSha256,
+          campaign_artifacts_dir: realPersistDir,
+        },
+      });
+      if (!preview) throw new Error("invalid_mission_lease_preview");
+      previewPath = await persistMissionLeasePreview(realPersistDir, preview);
+    } catch (error) {
+      console.log(JSON.stringify({ ok: false, blocked_by: [error?.message ?? "mission_preview_failed"] }));
+      process.exitCode = 1;
+      return;
+    }
+    console.log(JSON.stringify({ ok: true, preview_only: true, preview_path: previewPath, ...preview }, null, 2));
+    return;
+  }
   if (subcommand === "corridor") {
     // DEMA-MISSION-CORRIDOR-0A — persistent mission control plane (PREVIEW_ONLY).
     // Contract + append-only hash-chained journal under $DEMA_HOME/missions/<id>/;
