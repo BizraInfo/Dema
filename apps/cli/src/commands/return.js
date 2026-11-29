@@ -10,9 +10,20 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { listSeasons, loadSeasonHead } from "../../../../packages/receipts/src/season-state-store.js";
-import { listReceipts } from "../../../../packages/receipts/src/receipt-store.js";
-import { verifyHealthSnapshotReceipt } from "../../../../packages/mission/src/health-snapshot.js";
+
+// DEMA-RETURN-RECEIPT-CORRESPONDENCE-1A — every domain owner is imported LAZILY.
+// The performance gate caught the regression when these were static: pulling the
+// mission/health owner in at module scope dragged the adapters into every
+// `dema status --json` boot (171 ms against a 150 ms budget). The screen is only
+// paid for when someone actually asks for it.
+const lazyListReceipts = async (home) =>
+  (await import("../../../../packages/receipts/src/receipt-store.js")).listReceipts(home);
+const lazyVerifyReceipt = async (path) =>
+  (await import("../../../../packages/mission/src/health-snapshot.js")).verifyHealthSnapshotReceipt(path);
+const lazySeasons = async (home) =>
+  (await import("../../../../packages/receipts/src/season-state-store.js")).listSeasons({ demaHome: home });
+const lazyLoadHead = async (args) =>
+  (await import("../../../../packages/receipts/src/season-state-store.js")).loadSeasonHead(args);
 
 function argValue(argv, name) {
   const i = argv.indexOf(name);
@@ -49,8 +60,8 @@ function defaultHashFile(path) {
 export async function receiptFromStore({
   demaHome,
   state,
-  list = listReceipts,
-  verify = verifyHealthSnapshotReceipt,
+  list = lazyListReceipts,
+  verify = lazyVerifyReceipt,
   hashFile = defaultHashFile,
   listSeasons: listSeasonsImpl = null,
   requestedSeason = null,
@@ -159,11 +170,11 @@ export async function cmd_return(ctx) {
   const requested = argValue(argv, "--season");
   let seasonId = requested ?? null;
   if (!seasonId) {
-    const listed = await listSeasons({ demaHome });
+    const listed = await lazySeasons(demaHome);
     seasonId = listed?.ok && listed.season_ids?.length ? listed.season_ids[0] : null;
   }
 
-  const loaded = seasonId ? await loadSeasonHead({ demaHome, seasonId }) : { ok: false, outcome: "EMPTY", reason: "no_season" };
+  const loaded = seasonId ? await lazyLoadHead({ demaHome, seasonId }) : { ok: false, outcome: "EMPTY", reason: "no_season" };
 
   // Resolve the declared receipt to a verdict BEFORE the screen sees it. If the
   // bytes, the verification or the attempt attribution cannot be established,
@@ -172,7 +183,7 @@ export async function cmd_return(ctx) {
     demaHome,
     state: loaded?.ok ? (loaded.state ?? null) : null,
     requestedSeason: requested,
-    listSeasons: async ({ demaHome: home }) => (await listSeasons({ demaHome: home }))?.season_ids ?? [],
+    listSeasons: async ({ demaHome: home }) => (await lazySeasons(home))?.season_ids ?? [],
   });
   const { continuation } = continuationFromStore({ loaded, seasonId, receipt });
 
