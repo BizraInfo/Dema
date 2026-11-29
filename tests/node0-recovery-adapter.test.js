@@ -25,9 +25,11 @@ const RECOVERY_PUBLISHERS = [
   join(import.meta.dirname, "..", "scripts", "proof", "node0-recovery-worker.mjs"),
 ];
 
-function produce() {
+function produce(overrides = {}) {
   const home = mkdtempSync(join(tmpdir(), "rec-ad-"));
-  const out = execFileSync(process.execPath, [PROOF, "--dema-home", home, "--json"], { encoding: "utf8", timeout: 300_000 });
+  const out = execFileSync(process.execPath, [PROOF, "--dema-home", home, "--json"], {
+    encoding: "utf8", timeout: 300_000, env: { ...process.env, ...overrides },
+  });
   return { home, report: JSON.parse(out), artefactPath: join(home, RECOVERY_ARTEFACT_RELPATH) };
 }
 
@@ -64,12 +66,20 @@ test("RCA-02: a real supervised recovery settles the row, and every control disc
 });
 
 test("RCA-03: the governed Node0 boundary was exercised, not asserted", () => {
-  const { home, report } = produce();
+  // An inherited gateway would take the wrong path; the invalid URL ensures
+  // that even a regressed producer cannot contact a gateway in this control.
+  const { home, report } = produce({
+    DEMA_NODE0_ADAPTER: "gateway-http",
+    DEMA_GATEWAY_URL: "not-a-url",
+    DEMA_NODE0_STATUS_COMMAND: "/nonexistent-test-fixture",
+  });
   try {
     // The proof reached the supervisor through the REAL shipped createNode0Adapter,
     // whose whole contract is three read/propose verbs.
     assert.equal(report.governed_boundary.adapter, "packages/node-adapter/src/node0-adapter.js createNode0Adapter");
+    assert.equal(report.governed_boundary.mode, "legacy-shellout");
     assert.equal(report.governed_boundary.status_schema, "bizra.dema.status.v0.1");
+    assert.equal(report.governed_boundary.mission_executed, true);
     assert.deepEqual(report.governed_boundary.reachable_verbs, ["status", "listReceipts", "proposeBoundedDiagnostic"]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

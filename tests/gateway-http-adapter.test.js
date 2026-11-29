@@ -13,6 +13,7 @@ import {
   fetchGatewayState,
 } from "../packages/node-adapter/src/gateway-http-adapter.js";
 import { createNode0Adapter } from "../packages/node-adapter/src/node0-adapter.js";
+import { defaultStatus, formatStatus } from "../packages/core/src/status.js";
 
 const HEALTHY_GATEWAY_DOMAIN = "bizra-cognition-gateway-v1";
 const PRINCIPAL_STATUS_SCHEMA = "bizra.node0.principal_identity_status.v0.3";
@@ -185,7 +186,10 @@ test("gateway-http adapter composes v0.2 status from five read-only endpoints", 
     );
     assert.equal(status.activationGate, "EXPLICIT_GO_REQUIRED");
     assert.equal(status.consoleReady, true);
-    assert.ok(status.findings.some((f) => f.includes("first mission")));
+    assert.equal(status.missionExecuted, null);
+    assert.ok(status.unknown.includes("mission_execution_state_not_exposed_by_gateway"));
+    assert.ok(status.findings.includes("Gateway receipt chain is empty."));
+    assert.ok(!status.findings.some((f) => f.includes("first mission")));
 
     // Adapter must be read-only — only GET requests, only the declared endpoints.
     const methods = new Set(gw.calls.map((c) => c.method));
@@ -198,6 +202,17 @@ test("gateway-http adapter composes v0.2 status from five read-only endpoints", 
       "/principal/status",
       "/resources/list",
     ]);
+  } finally {
+    await gw.stop();
+  }
+});
+
+test("gateway-http adapter does not turn a missing chain count into an empty-chain finding", async () => {
+  const gw = await startFakeGateway({ ...HEALTHY_ROUTES, "/chain": () => jsonResponse({}) });
+  try {
+    const status = await createGatewayHttpAdapter({ baseUrl: gw.url }).status();
+    assert.ok(!status.findings.some((f) => /first mission|receipt chain is empty/i.test(f)));
+    assert.equal(status.missionExecuted, null);
   } finally {
     await gw.stop();
   }
@@ -325,7 +340,8 @@ test("gateway-http adapter keeps ready=false when chain exists but principal is 
 
     // Chain alone is insufficient — unverified/absent principal stays not-ready.
     assert.equal(status.ready, false);
-    assert.equal(status.missionExecuted, true);
+    assert.equal(status.missionExecuted, null);
+    assert.ok(status.unknown.includes("mission_execution_state_not_exposed_by_gateway"));
     assert.equal(status.chain.length, 5);
     assert.equal(status.resources.count, 2);
     assert.equal(status.poi.totalEntries, 5);
@@ -373,7 +389,8 @@ test("gateway-http adapter sets ready=true when chain + VERIFIED principal are m
     const status = await createGatewayHttpAdapter({ baseUrl: gw.url }).status();
     assert.equal(status.ready, true);
     assert.equal(status.consoleReady, true);
-    assert.equal(status.missionExecuted, true);
+    assert.equal(status.missionExecuted, null);
+    assert.ok(status.unknown.includes("mission_execution_state_not_exposed_by_gateway"));
     assert.equal(status.principal.identityVerified, true);
     assert.equal(status.nextAdmissibleAction, "inspect_receipts");
     // Gateway does not expose artifact ids — keep the named gate pending.
@@ -415,6 +432,9 @@ test("gateway-http adapter sets chain.available false when /chain probe fails", 
     assert.equal(status.ready, false);
     assert.equal(status.chain.available, false);
     assert.equal(status.chain.length, 0);
+    assert.equal(status.missionExecuted, null);
+    assert.ok(status.unknown.includes("mission_execution_state_not_exposed_by_gateway"));
+    assert.ok(!status.findings.some((f) => /first mission|receipt chain is empty/i.test(f)));
     assert.ok(
       status.findings.some((f) => /\/chain failed/i.test(f)),
       "must record /chain probe failure",
@@ -770,7 +790,15 @@ test("composeNode0StatusFromGateway is pure: same input -> same output", async (
   }
 });
 
-test("dema status:json under gateway-http adapter overlays local profile.preferred_name at CLI boundary", async () => {
+test("mission execution renders UNKNOWN without losing explicit boolean observations", () => {
+  for (const [missionExecuted, expected] of [[true, "true"], [false, "false"], [null, "unknown"]]) {
+    const text = formatStatus({ ...defaultStatus(), missionExecuted }, { color: false });
+    assert.equal(text.split("\n").find((line) => line.startsWith("  Mission executed:")),
+      `  Mission executed: ${expected}`);
+  }
+});
+
+test("dema gateway status preserves unknown execution in JSON and text and overlays local identity", async () => {
   // End-to-end lock: with DEMA_NODE0_ADAPTER=gateway-http (the production
   // operator config), the gateway-http adapter still returns human:null per
   // its NOT_EXPOSED_BY_GATEWAY honesty contract, but the CLI wrapper
@@ -784,19 +812,22 @@ test("dema status:json under gateway-http adapter overlays local profile.preferr
       join(demaRoot, "profile.json"),
       JSON.stringify({ preferred_name: "Mumu" }),
     );
-    const { stdout } = await execFileAsync("node", [cliPath, "status:json"], {
-      env: {
-        ...process.env,
-        DEMA_NODE0_ADAPTER: "gateway-http",
-        DEMA_GATEWAY_URL: gw.url,
-        DEMA_HOME: demaRoot,
-        DEMA_NODE0_STATUS_COMMAND: "",
-      },
-    });
+    const env = {
+      ...process.env,
+      DEMA_NODE0_ADAPTER: "gateway-http",
+      DEMA_GATEWAY_URL: gw.url,
+      DEMA_HOME: demaRoot,
+      DEMA_NODE0_STATUS_COMMAND: "",
+    };
+    const { stdout } = await execFileAsync(process.execPath, [cliPath, "status:json"], { env });
     const status = JSON.parse(stdout);
     assert.equal(status.schema, "bizra.dema.node0_status.v0.2");
     assert.equal(status.source, "gateway-http-composed");
     assert.equal(status.human, "Mumu");
+    assert.equal(status.missionExecuted, null);
+    assert.ok(status.unknown.includes("mission_execution_state_not_exposed_by_gateway"));
+    const text = await execFileAsync(process.execPath, [cliPath, "status", "--no-color"], { env });
+    assert.match(text.stdout, /^  Mission executed: unknown$/m);
     // Adapter contract still in force: preferred_name is in unknown[] (the
     // gateway did not expose it; the CLI overlaid local truth).
     assert.ok(status.unknown.some((u) => u.includes("preferred_name")));

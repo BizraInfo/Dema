@@ -40,6 +40,51 @@ async function freshHome() {
   };
 }
 
+describe("health snapshot bridge observations", () => {
+  const gateway = { DEMA_NODE0_ADAPTER: "gateway-http", DEMA_GATEWAY_URL: "http://127.0.0.1:17421" };
+  const cases = [
+    { name: "unconfigured", env: {}, expected: [0, false, false, false, false] },
+    { name: "gateway refused before dispatch", env: { ...gateway, DEMA_GATEWAY_URL: "not-a-url" }, expected: [0, false, false, false, false] },
+    { name: "gateway transport rejects", env: gateway, reject: true, expected: [5, true, false, true, false] },
+    { name: "wrong gateway domain", env: gateway, domain: "not-node0", expected: [5, true, false, true, false] },
+    { name: "valid gateway health", env: gateway, domain: "bizra-cognition-gateway-v1", expected: [5, true, true, true, true] },
+    { name: "local shellout", env: {
+      DEMA_NODE0_ADAPTER: "legacy-shellout",
+      DEMA_NODE0_STATUS_COMMAND: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify({mission_executed:false}))'`,
+    }, expected: [0, false, true, true, true] },
+  ];
+
+  for (const { name, env, reject, domain, expected } of cases) {
+    it(name, async (t) => {
+      const { restore } = await freshHome();
+      t.after(restore);
+      Object.assign(process.env, env);
+      let calls = 0;
+      t.mock.method(globalThis, "fetch", async (url) => {
+        calls++;
+        if (reject) throw new Error("fixture transport rejected");
+        return new URL(url).pathname === "/health"
+          ? Response.json({ status: "ok", domain })
+          : new Response(null, { status: 503 });
+      });
+      const { attests } = await buildHealthSnapshot({ now: FIXED_NOW });
+      assert.deepEqual({
+        fetch_calls: calls,
+        network_used: attests.boundary.network_used,
+        bridged: attests.results.doctor.bridged,
+        tool_executed: attests.boundary.tool_executed,
+        node_connection_performed: attests.boundary.node_connection_performed,
+      }, Object.fromEntries([
+        "fetch_calls", "network_used", "bridged", "tool_executed", "node_connection_performed",
+      ].map((key, index) => [key, expected[index]])));
+      assert.equal(attests.boundary.runtime_execution_performed, false);
+      assert.equal(attests.boundary.model_invocation_performed, false);
+      assert.equal(attests.boundary.public_network_used, false);
+      if (!expected[2]) assert.ok(attests.results.doctor.fail > 0);
+    });
+  }
+});
+
 describe("buildHealthSnapshot", () => {
   it("returns correct schema and truth label", async () => {
     const { restore } = await freshHome();

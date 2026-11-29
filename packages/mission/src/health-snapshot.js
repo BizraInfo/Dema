@@ -22,29 +22,31 @@ export { SCHEMA as HEALTH_MISSION_RECEIPT_SCHEMA };
 
 // NODE0-HEALTH-SNAPSHOT-BRIDGE-1A — which Node0 status does the doctor judge?
 //
-// Only an operator-configured bridge (DEMA_NODE0_ADAPTER / DEMA_GATEWAY_URL /
-// DEMA_NODE0_STATUS_COMMAND) is ever consulted; with none set, nothing executes
-// and the unbridged defaultStatus() is judged (byte-identical to pre-bridge
-// behaviour). When a bridge IS configured, every failure arm falls back to that
-// same red default — never to an adapter "unavailable" payload that would
-// soften BLOCKED/false into "expected" and let a broken bridge read as healthy.
+// Only an operator-configured bridge is consulted. Configuration is not
+// dispatch, and an attempted request is not usable Node0 status.
 async function resolveNode0Status() {
+  const unbridged = (networkAttempted = false) => ({
+    status: defaultStatus(), bridged: false, networkAttempted, toolObserved: networkAttempted,
+  });
   const configured = Boolean(
     process.env.DEMA_NODE0_ADAPTER ||
       process.env.DEMA_GATEWAY_URL ||
       process.env.DEMA_NODE0_STATUS_COMMAND,
   );
-  if (!configured) return { status: defaultStatus(), consulted: false, bridge_failed: false };
+  if (!configured) return unbridged();
   try {
     const status = await createNode0Adapter().status();
-    if (status?.adapter?.available === false) {
-      // Configured bridge answered "unavailable" — keep red defaultStatus and
-      // do not claim bridged:true downstream.
-      return { status: defaultStatus(), consulted: true, bridge_failed: true };
+    if (status?.source === "gateway-http-composed") {
+      const networkAttempted = status.gateway?.request_attempted === true;
+      if (status.gateway?.reachable !== true) return unbridged(networkAttempted);
+      return { status, bridged: true, networkAttempted, toolObserved: networkAttempted };
     }
-    return { status, consulted: true, bridge_failed: false };
+    if (status?.adapter?.mode === "legacy-shellout" && status.adapter.available === true) {
+      return { status, bridged: true, networkAttempted: false, toolObserved: true };
+    }
+    return unbridged();
   } catch {
-    return { status: defaultStatus(), consulted: true, bridge_failed: true };
+    return unbridged();
   }
 }
 
@@ -78,12 +80,6 @@ export async function buildHealthSnapshot({ now = new Date(), demaHome } = {}) {
   const harness = buildHarnessIntegrationSummary();
   const node0 = await resolveNode0Status();
   const predicates = evaluatePredicates(node0.status);
-  // consulted=true means a configured bridge was attempted. bridge_failed (or
-  // adapter.available===false on a live payload) must not count as bridged.
-  const bridged =
-    node0.consulted === true &&
-    node0.bridge_failed !== true &&
-    node0.status?.adapter?.available !== false;
   const witnessPath = await findLatestWitness(home);
   let witnessResult = { exists: false, verdict: null };
   if (witnessPath) {
@@ -108,7 +104,7 @@ export async function buildHealthSnapshot({ now = new Date(), demaHome } = {}) {
       ok: predicates.filter((p) => p.status === "ok").length,
       fail: predicates.filter((p) => p.status === "fail").length,
       warn: predicates.filter((p) => p.status === "warn").length,
-      bridged,
+      bridged: node0.bridged,
     },
     witness: witnessResult,
     memory: {
@@ -126,8 +122,8 @@ export async function buildHealthSnapshot({ now = new Date(), demaHome } = {}) {
     results,
     boundary: {
       filesystem_write_performed: false,
-      // Attempt is attested even when the bridge fails — a dead bridge cannot hide.
-      network_used: node0.consulted,
+      // Request attempts count even when transport fails; preflight refusals do not.
+      network_used: node0.networkAttempted,
       runtime_execution_performed: false,
       model_loaded: false,
       model_invocation_performed: false,
@@ -135,11 +131,11 @@ export async function buildHealthSnapshot({ now = new Date(), demaHome } = {}) {
       external_call_performed: false,
       raw_corpus_scan_performed: false,
       raw_data_included: false,
-      tool_executed: node0.consulted,
+      tool_executed: node0.toolObserved,
       chain_advance_performed: false,
       receipt_mint_performed: false,
       federation_invoked: false,
-      node_connection_performed: node0.consulted,
+      node_connection_performed: node0.bridged,
       public_network_used: false,
       consent_collected: false,
     },
