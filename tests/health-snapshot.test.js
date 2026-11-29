@@ -470,8 +470,12 @@ describe("spawn evidence, not errno categories", () => {
     await chmod(file, 0o644);
     t.after(() => import("node:fs/promises").then((fs) => fs.rm(dir, { recursive: true, force: true })));
 
+    // CodeRabbit (health-snapshot.test.js:474): an UNQUOTED path makes this test
+    // pass for the wrong reason whenever the temp dir contains a space — the
+    // command splits, the binary is missing, and ENOENT also yields
+    // tool_executed: false. Quote it and prove WHICH refusal was exercised.
     await withEnv(
-      { DEMA_NODE0_ADAPTER: "legacy-shellout", DEMA_NODE0_STATUS_COMMAND: file },
+      { DEMA_NODE0_ADAPTER: "legacy-shellout", DEMA_NODE0_STATUS_COMMAND: JSON.stringify(file) },
       ({ attests }) => {
         assert.equal(attests.boundary.tool_executed, false, "EACCES is a start failure, not an execution");
         assert.equal(attests.results.doctor.bridged, false);
@@ -479,6 +483,14 @@ describe("spawn evidence, not errno categories", () => {
       },
       t,
     );
+
+    // And prove the class directly: a quoted, non-executable path must be
+    // reported as NOT RUNNABLE, not as "missing".
+    const { createNode0Adapter } = await import("../packages/node-adapter/src/node0-adapter.js");
+    const adapter = createNode0Adapter({ adapterMode: "legacy-shellout", command: JSON.stringify(file) });
+    const status = await adapter.status();
+    assert.equal(status.adapter.reason, "legacy_status_command_not_runnable");
+    assert.equal(status.adapter.available, false);
   });
 
   it("a child terminated by signal DID start: tool_executed is true", async (t) => {

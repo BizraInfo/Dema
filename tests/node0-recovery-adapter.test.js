@@ -116,3 +116,25 @@ test("RCA-06: concurrent recovery publishers atomically replace JSON reports", (
     assert.match(source, /renameSync\(tmp, target\)/);
   }
 });
+
+// NODE0-BOUNDED-TIMEOUT-EVIDENCE-1A — the timeout branch of the shellout
+// lifecycle needs a fixture, and the fixture needs a bounded wait. A child that
+// sleeps past a short injected timeout must be recorded as STARTED and killed,
+// not as a launch failure and not as a completed run.
+test("a child that outlives an injected timeout is recorded as started and killed", async () => {
+  const { createNode0Adapter } = await import("../packages/node-adapter/src/node0-adapter.js");
+  const adapter = createNode0Adapter({
+    adapterMode: "legacy-shellout",
+    command: `${JSON.stringify(process.execPath)} -e 'setTimeout(()=>{}, 5000)'`,
+    timeoutMs: 120,
+  });
+  let thrown = null;
+  try {
+    await adapter.status();
+  } catch (error) {
+    thrown = error;
+  }
+  assert.ok(thrown, "a timed-out child must throw rather than return a status");
+  assert.equal(thrown.shellout_started, true, "the process existed — the timeout is not a start failure");
+  assert.equal(thrown.killed, true, "the timeout must be observed as a kill, not inferred from an exit code");
+});

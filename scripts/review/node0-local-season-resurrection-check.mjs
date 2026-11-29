@@ -107,6 +107,17 @@ class GateReport {
  * (a positive checks_total) and did not verify. Everything else stays a child
  * diagnostic, so a crash and a failed verification never share an exit path.
  */
+/**
+ * Admission is a property of the (status, payload) PAIR, not of the payload
+ * alone: exit 2 with an admissible-looking body must still be a child failure,
+ * otherwise the driver can save sequence 2 before reporting a gate refusal.
+ */
+export function admitsHealthExit({ code, payload } = {}) {
+  if (code === 0) return true;
+  if (code !== 1) return false;
+  return admitsHealthExitOne(payload);
+}
+
 export function admitsHealthExitOne(payload) {
   if (!payload || typeof payload !== "object") return false;
   if (payload.saved !== true) return false;
@@ -284,7 +295,7 @@ export function runResurrectionProof({
   // Exit 0 is the happy path. Exit 1 is admitted ONLY as "saved receipt whose
   // verification completed and failed" — the gate then records the violation.
   // Any other nonzero exit is still the child's failure, unchanged.
-  if (healthStep.code !== 0 && !admitsHealthExitOne(run)) {
+  if (!admitsHealthExit({ code: healthStep.code, payload: run })) {
     throw new ResurrectionDiagnosticError({
       step: "health_cli",
       failure_kind: "child_nonzero_exit",

@@ -208,6 +208,8 @@ export function createNode0Adapter(options = {}) {
   }
 
   const command = options.command ?? process.env.DEMA_NODE0_STATUS_COMMAND;
+  // Injected so the timeout branch can be exercised without a 30 s wall clock.
+  const timeoutMs = options.timeoutMs ?? 30000;
 
   return {
     async status() {
@@ -220,7 +222,7 @@ export function createNode0Adapter(options = {}) {
 
       const [bin, ...args] = parseCommandLine(command);
       if (!bin) throw new Error("DEMA_NODE0_STATUS_COMMAND is empty");
-      const run = await runShellout(bin, args, { timeoutMs: 30000 });
+      const run = await runShellout(bin, args, { timeoutMs });
 
       // Nothing started: the command is unusable, and no execution is recorded.
       if (run.error && run.started === false) {
