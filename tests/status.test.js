@@ -721,3 +721,35 @@ test("dema status (formatter) renders Human: <preferred_name> when profile popul
     await rm(demaRoot, { recursive: true, force: true });
   }
 });
+
+// ── NODE0-UNKNOWN-EXECUTION-RESIDUAL-1A ────────────────────────────────────
+// The gateway composer stopped inferring mission execution from receipts. Two
+// other places still mint a boolean from silence, so the same defect survives
+// where the gateway fix does not reach:
+//   1. the legacy shellout normalizer coerces an ABSENT mission_executed to
+//      false, which is an assertion the payload never made;
+//   2. the onboarding seal accepts null as satisfying an invariant whose
+//      declared text is "missionExecuted=false".
+// Silence is not "false". UNKNOWN != false.
+
+test("shellout normalization keeps an unobserved mission execution UNKNOWN, not false", () => {
+  const status = normalizeNode0Status({
+    ready: false,
+    dema_console: { console_ready: false, activation_gate: "BLOCKED" },
+    daemon_status: "stopped",
+    // mission_executed intentionally absent: the payload does not report it
+    runtime_pulse: { fired: false },
+  });
+  assert.equal(status.missionExecuted, null);
+});
+
+test("shellout normalization still carries an explicit boolean observation", () => {
+  for (const [reported, expected] of [[false, false], [true, true]]) {
+    const status = normalizeNode0Status({
+      ready: false,
+      mission_executed: reported,
+      runtime_pulse: { fired: false },
+    });
+    assert.equal(status.missionExecuted, expected);
+  }
+});
