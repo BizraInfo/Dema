@@ -213,6 +213,7 @@ export function createNode0Adapter(options = {}) {
 
   return {
     async status() {
+      const spawnImpl = options.spawnImpl ?? undefined;
       if (!command) {
         return legacyShelloutUnavailable(
           "legacy_status_command_not_configured",
@@ -222,7 +223,7 @@ export function createNode0Adapter(options = {}) {
 
       const [bin, ...args] = parseCommandLine(command);
       if (!bin) throw new Error("DEMA_NODE0_STATUS_COMMAND is empty");
-      const run = await runShellout(bin, args, { timeoutMs });
+      const run = await runShellout(bin, args, { timeoutMs, ...(spawnImpl ? { spawnImpl } : {}) });
 
       // Nothing started: the command is unusable, and no execution is recorded.
       if (run.error && run.started === false) {
@@ -237,7 +238,15 @@ export function createNode0Adapter(options = {}) {
         );
       }
       // It started and then failed (nonzero, signal, timeout): an execution.
-      if (run.error) throw shelloutStartFailure(run.error);
+      // CodeRabbit (node0-adapter.js:225) — the captured output belongs on the
+      // error too, not only on the local variable, because a wrapper or a buffer
+      // overflow can hand back an error with no stdout/stderr of its own. Attach
+      // it explicitly; `shellout_started` is unchanged.
+      if (run.error) {
+        if (run.error.stdout === undefined) run.error.stdout = run.stdout;
+        if (run.error.stderr === undefined) run.error.stderr = run.stderr;
+        throw shelloutStartFailure(run.error);
+      }
 
       try {
         return withLegacyShelloutMetadata(
