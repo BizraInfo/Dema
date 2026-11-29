@@ -99,6 +99,24 @@ class GateReport {
   }
 }
 
+/**
+ * CodeRabbit finding 2 — a health mission exits 1 when the receipt it wrote does
+ * not verify, while still emitting a complete payload and leaving the receipt on
+ * disk. That is an inspectable violation, not a launch failure. Admission is
+ * narrow: the payload must name a SAVED receipt whose verification COMPLETED
+ * (a positive checks_total) and did not verify. Everything else stays a child
+ * diagnostic, so a crash and a failed verification never share an exit path.
+ */
+export function admitsHealthExitOne(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  if (payload.saved !== true) return false;
+  if (typeof payload.path !== "string" || payload.path.length === 0) return false;
+  const v = payload.receipt_verification;
+  if (!v || typeof v !== "object") return false;
+  if (!Number.isInteger(v.checks_total) || v.checks_total <= 0) return false;
+  return v.verdict !== "VERIFIED";
+}
+
 export function execJsonStep(
   step,
   exe,
@@ -256,21 +274,54 @@ export function runResurrectionProof({
   out.steps.sequence_1 = { ok: seq1.ok, state_hash: seq1.state_hash, receipt_hash: seq1.receipt_hash };
 
   // ── the REAL CLI health command ────────────────────────────────────────────
-  const healthStep = cliJson("health_cli", ["mission", "run", "health", "--consent", CONSENT, "--json"], home);
+  const healthStep = cliJson(
+    "health_cli",
+    ["mission", "run", "health", "--consent", CONSENT, "--json"],
+    home,
+    { allowFail: true },
+  );
   const run = healthStep.parsed;
-  const receiptPath = run.path;
-  if (typeof receiptPath !== "string" || receiptPath.length === 0 || !existsSync(receiptPath)) {
+  // Exit 0 is the happy path. Exit 1 is admitted ONLY as "saved receipt whose
+  // verification completed and failed" — the gate then records the violation.
+  // Any other nonzero exit is still the child's failure, unchanged.
+  if (healthStep.code !== 0 && !admitsHealthExitOne(run)) {
     throw new ResurrectionDiagnosticError({
       step: "health_cli",
-      failure_kind: "incomplete_execution",
-      detail: "health CLI did not materialize receipt file on disk",
+      failure_kind: "child_nonzero_exit",
+      detail: `exited with status ${healthStep.code} without an admissible saved-receipt payload`,
       exit_status: healthStep.code,
       signal: healthStep.signal,
       stdout: healthStep.stdout,
       stderr: healthStep.stderr,
     });
   }
-  const receiptHash = sha256File(receiptPath);
+  const receiptPath = run.path;
+  // Finding 3: the receipt read and hash belong INSIDE the health step's
+  // diagnostic boundary, so an unreadable or vanished receipt reports the
+  // child's status and output instead of surfacing as step "driver".
+  let receiptHash;
+  const insideHealthBoundary = (failure_kind, error) =>
+    new ResurrectionDiagnosticError({
+      step: "health_cli",
+      failure_kind,
+      detail: String(error?.message ?? error),
+      exit_status: healthStep.code,
+      signal: healthStep.signal,
+      stdout: healthStep.stdout,
+      stderr: healthStep.stderr,
+    });
+  if (typeof receiptPath !== "string" || receiptPath.length === 0 || !existsSync(receiptPath)) {
+    throw insideHealthBoundary(
+      "incomplete_execution",
+      new Error("health CLI did not materialize receipt file on disk"),
+    );
+  }
+  try {
+    receiptHash = sha256File(receiptPath);
+  } catch (error) {
+    // Readable path, unreadable bytes: still the health child's boundary.
+    throw insideHealthBoundary("receipt_read_failed", error);
+  }
   out.steps.health_cli = {
     saved: run.saved,
     reason: run.reason,
@@ -339,6 +390,11 @@ export function runResurrectionProof({
   report.check("health_cli_reached_branch", out.steps.health_cli.reached_health_branch === true,
     "`run health` must not fall through to the generic file branch");
   report.check("health_receipt_saved", run.saved === true && run.reason === "consent_verified", run.reason);
+  report.check(
+    "health_receipt_integrity",
+    run.receipt_verification?.verdict === "VERIFIED",
+    run.receipt_verification?.verdict ?? "not_reported",
+  );
   report.check("receipt_verified", run.receipt_verification?.verdict === "VERIFIED",
     `${run.receipt_verification?.checks_passing}/${run.receipt_verification?.checks_total} checks`);
   report.check("health_verdict_reported", typeof run.health_mission_verdict === "string",
