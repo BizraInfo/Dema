@@ -30,7 +30,7 @@ export const SEARCH_TERMS = Object.freeze([
   "GenesisNode",
 ]);
 
-/** @typedef {"CURRENT_CANON"|"HISTORICAL_CANON"|"ARCHIVED_REFERENCE"|"IMPLEMENTATION_CANDIDATE"|"SPEC_ONLY"|"TEST_FIXTURE"|"LIVE_PROOF_CANDIDATE"|"SECRET_REFERENCE_DO_NOT_READ"|"MIGRATION_CANDIDATE"|"REJECTED_OR_SUPERSEDED"} StatusClass */
+/** @typedef {"CURRENT_CANON"|"PATH_MATCH_LEAD"|"HISTORICAL_CANON"|"ARCHIVED_REFERENCE"|"IMPLEMENTATION_CANDIDATE"|"SPEC_ONLY"|"TEST_FIXTURE"|"LIVE_PROOF_CANDIDATE"|"SECRET_REFERENCE_DO_NOT_READ"|"MIGRATION_CANDIDATE"|"REJECTED_OR_SUPERSEDED"} StatusClass */
 
 export const REPO_CATALOG = Object.freeze([
   {
@@ -137,6 +137,8 @@ export function inferArtifactType(filePath) {
  * @param {boolean} input.archived
  * @param {string} input.canonRole
  * @param {string} [input.artifactType]
+ * @param {string|null} [input.evidence] - how the hit was found. `"path_match"`
+ *   means only the FILENAME matched a search term (see PATH_MATCH_LEAD rule).
  * @returns {StatusClass}
  */
 export function classifyArtifact({
@@ -145,16 +147,27 @@ export function classifyArtifact({
   archived,
   canonRole,
   artifactType = inferArtifactType(filePath),
+  evidence = null,
 }) {
   if (isSecretPath(filePath)) return "SECRET_REFERENCE_DO_NOT_READ";
 
   if (artifactType === "test") return "TEST_FIXTURE";
 
   if (repoName === "Dema") {
+    // Explicit canon rules are policy: they hold whatever produced the hit.
     if (filePath.includes("packages/genesis/") || filePath.includes("block0"))
       return "CURRENT_CANON";
     if (filePath.includes("docs/_absorbed/")) return "HISTORICAL_CANON";
     if (filePath.includes("docs/08-quality/")) return "HISTORICAL_CANON";
+    // PATH_MATCH_LEAD — a filename hit is not an admission verdict.
+    //
+    // The local scan matches PATH strings against terms ("receipt",
+    // "genesis", ...). Treating that as CURRENT_CANON → INHERIT_ACTIVE let a
+    // temporary stylesheet named receipt-print-stylesheet.css be admitted as
+    // active canon on a name match alone. The hit stays discoverable (path,
+    // query, evidence are reported) but it can no longer inherit: it asks the
+    // operator to verify on disk, which is all a name match can support.
+    if (evidence === "path_match") return "PATH_MATCH_LEAD";
     return "CURRENT_CANON";
   }
 
@@ -189,6 +202,8 @@ export function migrationDecision(statusClass) {
   switch (statusClass) {
     case "CURRENT_CANON":
       return "INHERIT_ACTIVE";
+    case "PATH_MATCH_LEAD":
+      return "OPERATOR_VERIFY_ON_DISK";
     case "HISTORICAL_CANON":
       return "REFERENCE_ONLY";
     case "ARCHIVED_REFERENCE":
@@ -546,6 +561,7 @@ export async function buildCrossRepoGenesisProvenanceReport({
       archived: catalog.archived,
       canonRole: catalog.canonRole,
       artifactType,
+      evidence: hit.evidence ?? null,
     });
     return Object.freeze({
       repo: hit.repo,
