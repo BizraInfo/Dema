@@ -52,6 +52,23 @@ describe("health snapshot bridge observations", () => {
       DEMA_NODE0_ADAPTER: "legacy-shellout",
       DEMA_NODE0_STATUS_COMMAND: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify({mission_executed:false}))'`,
     }, expected: [0, false, true, true, true] },
+    // NODE0-TOOL-OBSERVED-TRUTH-1A — a configured tool that STARTED is an
+    // execution even when it fails. The receipt must not lose the attempt:
+    // that is the same defect class as inferring a mission from a receipt count,
+    // one layer down.
+    { name: "shellout started and exited nonzero", env: {
+      DEMA_NODE0_ADAPTER: "legacy-shellout",
+      DEMA_NODE0_STATUS_COMMAND: `${JSON.stringify(process.execPath)} -e 'process.exit(3)'`,
+    }, expected: [0, false, false, true, false] },
+    { name: "shellout started and printed non-JSON", env: {
+      DEMA_NODE0_ADAPTER: "legacy-shellout",
+      DEMA_NODE0_STATUS_COMMAND: `${JSON.stringify(process.execPath)} -e 'console.log("not-json")'`,
+    }, expected: [0, false, false, true, false] },
+    // CONTROL — a missing binary never ran, so nothing was executed.
+    { name: "shellout binary missing (nothing ran)", env: {
+      DEMA_NODE0_ADAPTER: "legacy-shellout",
+      DEMA_NODE0_STATUS_COMMAND: "/nonexistent-node0-status-fixture",
+    }, expected: [0, false, false, false, false] },
   ];
 
   for (const { name, env, reject, domain, expected } of cases) {

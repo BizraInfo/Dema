@@ -134,6 +134,24 @@ function legacyShelloutUnavailable(reason, finding) {
   );
 }
 
+// NODE0-TOOL-OBSERVED-TRUTH-1A — a configured tool that STARTED and then failed
+// is still an execution. The consumer (`buildHealthSnapshot`) records
+// `tool_executed` from this evidence, so the adapter must say which failures
+// happened before the process existed (not configured, binary missing) and
+// which happened after it ran (nonzero exit, timeout, signal, bad stdout).
+// Without the marker a shellout failure becomes "nothing was executed", which
+// is the same defect class as inferring a mission from a receipt count.
+function shelloutAttemptFailure(error, messageOverride = null) {
+  const wrapped = new Error(messageOverride ?? error?.message ?? "shellout failed");
+  wrapped.name = error?.name ?? "Error";
+  for (const key of ["code", "signal", "killed", "stdout", "stderr", "cmd"]) {
+    if (error?.[key] !== undefined) wrapped[key] = error[key];
+  }
+  wrapped.cause = error;
+  wrapped.shellout_attempted = true;
+  return wrapped;
+}
+
 export function createNode0Adapter(options = {}) {
   // Adapter dispatch (ADR-003): explicit `adapterMode` option wins, else
   // DEMA_NODE0_ADAPTER env var, else a configured gateway URL wins over
@@ -177,14 +195,15 @@ export function createNode0Adapter(options = {}) {
             `DEMA_NODE0_STATUS_COMMAND unavailable: ${error.message}`,
           );
         }
-        throw error;
+        throw shelloutAttemptFailure(error);
       }
       try {
         return withLegacyShelloutMetadata(
           normalizeNode0Status(JSON.parse(stdout)),
         );
       } catch (error) {
-        throw new Error(
+        throw shelloutAttemptFailure(
+          error,
           `DEMA_NODE0_STATUS_COMMAND returned non-JSON output: ${error.message}`,
         );
       }
