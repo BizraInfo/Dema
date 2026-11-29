@@ -80,7 +80,13 @@ export function normalizeNode0Status(raw) {
     activationGate:
       raw?.activation_gate ?? raw?.dema_console?.activation_gate ?? "BLOCKED",
     daemonStatus: raw?.daemon_status ?? raw?.daemon?.status ?? "unknown",
-    missionExecuted: Boolean(raw?.mission_executed),
+    // NODE0-UNKNOWN-EXECUTION-RESIDUAL-1A — silence is not "false". A payload
+    // that does not report mission_executed has not asserted that no mission
+    // ran; only an explicit boolean is an observation. `== null` covers both
+    // absent and null, so a malformed `mission_executed: null` stays UNKNOWN
+    // rather than being coerced into a negative claim.
+    missionExecuted:
+      raw?.mission_executed == null ? null : Boolean(raw.mission_executed),
     runtimePulse: {
       fired: Boolean(raw?.runtime_pulse?.fired ?? raw?.runtime_pulse_fired),
     },

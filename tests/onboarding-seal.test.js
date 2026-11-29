@@ -250,3 +250,14 @@ test("Live disk reality (informational): if ~/.dema/profile.json exists, snapsho
     assert.equal(r.ok, true);
   }
 });
+
+// NODE0-UNKNOWN-EXECUTION-RESIDUAL-1A: the invariant is declared as
+// "missionExecuted=false". An unknown execution state is not that statement —
+// a seal evaluated against silence would certify a precondition it never saw.
+test("Invariant 7: missionExecuted=null (unknown) does NOT satisfy mission_not_executed", () => {
+  const snap = passingSnapshot();
+  snap.status.missionExecuted = null;
+  const r = evaluateOnboardingSeal(snap);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.failed_invariants, ["mission_not_executed"]);
+});
