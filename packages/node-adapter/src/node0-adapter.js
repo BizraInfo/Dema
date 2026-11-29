@@ -1,9 +1,7 @@
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { defaultStatus } from "../../core/src/status.js";
 import { createGatewayHttpAdapter } from "./gateway-http-adapter.js";
 
-const execFileAsync = promisify(execFile);
 
 const LEGACY_SHELLOUT_ADAPTER = {
   mode: "legacy-shellout",
@@ -134,21 +132,52 @@ function legacyShelloutUnavailable(reason, finding) {
   );
 }
 
-// NODE0-TOOL-OBSERVED-TRUTH-1A — a configured tool that STARTED and then failed
-// is still an execution. The consumer (`buildHealthSnapshot`) records
-// `tool_executed` from this evidence, so the adapter must say which failures
-// happened before the process existed (not configured, binary missing) and
-// which happened after it ran (nonzero exit, timeout, signal, bad stdout).
-// Without the marker a shellout failure becomes "nothing was executed", which
-// is the same defect class as inferring a mission from a receipt count.
-function shelloutAttemptFailure(error, messageOverride = null) {
+// NODE0-SPAWN-EVIDENCE-1A — "did it run?" is an observation, not an errno guess.
+//
+// A previous revision excluded only ENOENT, so a permission-denied start
+// (EACCES: no PID, no `spawn` event, no side effect) was recorded as an
+// execution. The category of an error does not tell you whether a process
+// existed; the child's own lifecycle does. This helper reports the observation.
+function runShellout(bin, args, { timeoutMs = 30000, spawnImpl = execFile } = {}) {
+  return new Promise((resolve) => {
+    let started = false;
+    let settled = false;
+    const settle = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    let child;
+    try {
+      child = spawnImpl(bin, args, { timeout: timeoutMs }, (error, stdout, stderr) => {
+        settle({ started, error: error ?? null, stdout: stdout ?? "", stderr: stderr ?? "" });
+      });
+    } catch (error) {
+      settle({ started: false, error, stdout: "", stderr: "" });
+      return;
+    }
+    // The ONE piece of evidence that a process existed.
+    child?.on?.("spawn", () => {
+      started = true;
+    });
+    child?.on?.("error", (error) => {
+      // Pre-spawn failures (ENOENT, EACCES) arrive here with started === false.
+      // The execFile callback also fires, but never assume it will.
+      settle({ started, error, stdout: "", stderr: "" });
+    });
+  });
+}
+
+// A child that reported `spawn` and then failed was executed. Pre-spawn refusals
+// never reach this path: they become `legacy_status_command_not_runnable`.
+function shelloutStartFailure(error, messageOverride = null) {
   const wrapped = new Error(messageOverride ?? error?.message ?? "shellout failed");
   wrapped.name = error?.name ?? "Error";
   for (const key of ["code", "signal", "killed", "stdout", "stderr", "cmd"]) {
     if (error?.[key] !== undefined) wrapped[key] = error[key];
   }
   wrapped.cause = error;
-  wrapped.shellout_attempted = true;
+  wrapped.shellout_started = true;
   return wrapped;
 }
 
@@ -185,24 +214,29 @@ export function createNode0Adapter(options = {}) {
 
       const [bin, ...args] = parseCommandLine(command);
       if (!bin) throw new Error("DEMA_NODE0_STATUS_COMMAND is empty");
-      let stdout;
-      try {
-        ({ stdout } = await execFileAsync(bin, args, { timeout: 30000 }));
-      } catch (error) {
-        if (error?.code === "ENOENT") {
-          return legacyShelloutUnavailable(
-            "legacy_status_command_unavailable",
-            `DEMA_NODE0_STATUS_COMMAND unavailable: ${error.message}`,
-          );
-        }
-        throw shelloutAttemptFailure(error);
+      const run = await runShellout(bin, args, { timeoutMs: 30000 });
+
+      // Nothing started: the command is unusable, and no execution is recorded.
+      if (run.error && run.started === false) {
+        // Two pre-spawn refusals, two honest reasons. The ENOENT wording is the
+        // historical contract; a permission-denied start is a different fact.
+        const enoent = run.error?.code === "ENOENT";
+        return legacyShelloutUnavailable(
+          enoent ? "legacy_status_command_unavailable" : "legacy_status_command_not_runnable",
+          enoent
+            ? `DEMA_NODE0_STATUS_COMMAND unavailable: ${run.error?.message ?? "unknown error"}`
+            : `DEMA_NODE0_STATUS_COMMAND cannot start (${run.error?.code ?? "unknown"}): ${run.error?.message ?? "unknown error"}`,
+        );
       }
+      // It started and then failed (nonzero, signal, timeout): an execution.
+      if (run.error) throw shelloutStartFailure(run.error);
+
       try {
         return withLegacyShelloutMetadata(
-          normalizeNode0Status(JSON.parse(stdout)),
+          normalizeNode0Status(JSON.parse(run.stdout)),
         );
       } catch (error) {
-        throw shelloutAttemptFailure(
+        throw shelloutStartFailure(
           error,
           `DEMA_NODE0_STATUS_COMMAND returned non-JSON output: ${error.message}`,
         );

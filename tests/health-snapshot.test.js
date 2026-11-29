@@ -444,3 +444,52 @@ describe("HEALTH_MISSION_CONSENT_PHRASE", () => {
     assert.notEqual(HEALTH_MISSION_CONSENT_PHRASE, WITNESS_CONSENT_PHRASE);
   });
 });
+
+// NODE0-SPAWN-EVIDENCE-1A — "did it run?" is an observation, not an errno guess.
+// The previous revision excluded only ENOENT, so a permission-denied start
+// (EACCES: no PID, no spawn) was recorded as an execution. Verified on this
+// machine before the fix: {code:"EACCES", pid:null, syscall:"spawn …"}.
+describe("spawn evidence, not errno categories", () => {
+  async function withEnv(env, fn, t) {
+    const { restore } = await freshHome();
+    t.after(restore);
+    Object.assign(process.env, env);
+    t.mock.method(globalThis, "fetch", async () => {
+      throw new Error("shellout cases must never fetch");
+    });
+    return fn(await buildHealthSnapshot({ now: FIXED_NOW }));
+  }
+
+  it("a permission-denied executable never started: tool_executed stays false", async (t) => {
+    const { mkdtemp, writeFile, chmod } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = await mkdtemp(join(tmpdir(), "dema-eacces-"));
+    const file = join(dir, "not-executable.js");
+    await writeFile(file, "#!/usr/bin/env node\nconsole.log('{}')\n");
+    await chmod(file, 0o644);
+    t.after(() => import("node:fs/promises").then((fs) => fs.rm(dir, { recursive: true, force: true })));
+
+    await withEnv(
+      { DEMA_NODE0_ADAPTER: "legacy-shellout", DEMA_NODE0_STATUS_COMMAND: file },
+      ({ attests }) => {
+        assert.equal(attests.boundary.tool_executed, false, "EACCES is a start failure, not an execution");
+        assert.equal(attests.results.doctor.bridged, false);
+        assert.equal(attests.boundary.node_connection_performed, false);
+      },
+      t,
+    );
+  });
+
+  it("a child terminated by signal DID start: tool_executed is true", async (t) => {
+    const cmd = `${JSON.stringify(process.execPath)} -e 'process.kill(process.pid, "SIGTERM")'`;
+    await withEnv(
+      { DEMA_NODE0_ADAPTER: "legacy-shellout", DEMA_NODE0_STATUS_COMMAND: cmd },
+      ({ attests }) => {
+        assert.equal(attests.boundary.tool_executed, true, "a signalled child ran and then died");
+        assert.equal(attests.results.doctor.bridged, false);
+      },
+      t,
+    );
+  });
+});

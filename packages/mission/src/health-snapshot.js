@@ -46,11 +46,12 @@ async function resolveNode0Status() {
     }
     return unbridged();
   } catch (error) {
-    // NODE0-TOOL-OBSERVED-TRUTH-1A — a shellout that STARTED and failed was
+    // NODE0-SPAWN-EVIDENCE-1A — a shellout that STARTED and failed was
     // still executed; only a pre-spawn refusal (not configured, binary missing)
-    // leaves nothing to record. The adapter marks post-spawn failures, so the
+    // leaves nothing to record. The adapter reports the child's own spawn
+    // observation (never an errno category), so the
     // receipt keeps the attempt while the verdict stays red.
-    return unbridged(false, error?.shellout_attempted === true);
+    return unbridged(false, error?.shellout_started === true);
   }
 }
 
