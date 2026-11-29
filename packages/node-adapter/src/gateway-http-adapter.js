@@ -271,6 +271,7 @@ export async function fetchGatewayState(
   if (!isLocalGatewayUrl(baseUrl)) {
     return {
       baseUrl,
+      requestAttempted: false,
       ...Object.fromEntries(
         GATEWAY_ENDPOINTS.map(([label, path]) => [
           label,
@@ -294,7 +295,7 @@ export async function fetchGatewayState(
         controller.signal,
       ),
     ]);
-    return { baseUrl, health, chain, poi, resources, principal };
+    return { baseUrl, requestAttempted: true, health, chain, poi, resources, principal };
   } finally {
     clearTimeout(timer);
   }
@@ -355,8 +356,8 @@ export function composeNode0StatusFromGateway(state) {
     );
   }
 
-  if (gatewayReachable && chainLength === 0) {
-    findings.push("Gateway live, first mission/receipt has not been issued.");
+  if (gatewayReachable && chain.ok && chain.json?.length === 0) {
+    findings.push("Gateway receipt chain is empty.");
   }
 
   const truthLabel =
@@ -389,7 +390,8 @@ export function composeNode0StatusFromGateway(state) {
     consoleReady: gatewayReachable,
     activationGate: "EXPLICIT_GO_REQUIRED",
     daemonStatus: "n/a-via-gateway",
-    missionExecuted: chainLength > 0,
+    // Receipt history and readiness do not attest mission execution.
+    missionExecuted: null,
     runtimePulse: { fired: false },
     findings,
     model: {
@@ -408,6 +410,7 @@ export function composeNode0StatusFromGateway(state) {
       ? "inspect_receipts"
       : "bounded_diagnostic_activation",
     gateway: {
+      request_attempted: state.requestAttempted === true,
       reachable: gatewayReachable,
       base_url: baseUrl,
       domain: health.ok ? (health.json?.domain ?? null) : null,
@@ -434,6 +437,7 @@ export function composeNode0StatusFromGateway(state) {
       "lm_studio_status_not_exposed_by_gateway",
       "pyO3_bridge_status_not_exposed_by_gateway",
       "preferred_name_not_exposed_by_gateway",
+      "mission_execution_state_not_exposed_by_gateway",
       "rust_bus_health_inferred_from_gateway_uptime",
       ...(principalStatus.observation === "UNAVAILABLE"
         ? ["principal_identity_not_exposed_by_gateway"]

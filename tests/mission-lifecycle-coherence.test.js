@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
@@ -21,6 +21,18 @@ const FIXED_NOW = new Date("2026-01-01T00:00:00Z");
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("mission-lifecycle-coherence", () => {
+  // The manifest describes the unbridged fixture. Never consult an operator bridge here.
+  beforeEach((t) => {
+    for (const key of ["DEMA_NODE0_ADAPTER", "DEMA_GATEWAY_URL", "DEMA_NODE0_STATUS_COMMAND"]) {
+      const previous = process.env[key];
+      delete process.env[key];
+      t.after(() => {
+        if (previous === undefined) delete process.env[key];
+        else process.env[key] = previous;
+      });
+    }
+  });
+
   it("manifest predictions match executed mission behavior", async () => {
     const home = await mkdtemp(join(tmpdir(), "dema-lifecycle-"));
     const old = process.env.DEMA_HOME;

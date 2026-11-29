@@ -81,7 +81,8 @@ export function formatStatus(status, opts = {}) {
   lines.push(`  Console ready: ${Boolean(status.consoleReady)}`);
   lines.push(`  Activation gate: ${status.activationGate ?? "unknown"}`);
   lines.push(`  Daemon: ${status.daemonStatus ?? "unknown"}`);
-  lines.push(`  Mission executed: ${Boolean(status.missionExecuted)}`);
+  const execution = status.missionExecuted;
+  lines.push(`  Mission executed: ${typeof execution === "boolean" ? execution : "unknown"}`);
   lines.push(`  Runtime pulse fired: ${runtimePulseFired}`);
   lines.push(`  Model connected: ${Boolean(status.model?.connected)}`);
   lines.push(

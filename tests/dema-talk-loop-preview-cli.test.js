@@ -14,6 +14,9 @@ const BIN = fileURLToPath(new URL("../bin/dema", import.meta.url));
 const {
   DEMA_TALK_MODEL: _m,
   DEMA_TALK_PROVIDER: _p,
+  DEMA_LM_STUDIO_URL: _lmstudio,
+  DEMA_LLAMACPP_URL: _llamacpp,
+  DEMA_OLLAMA_URL: _ollama,
   ...CLEAN_ENV
 } = process.env;
 
@@ -100,6 +103,26 @@ test("env defaults: DEMA_TALK_PROVIDER/MODEL set the default fleet (no flags)", 
   assert.equal(d.consent_required, "GO: invoke local LLM via ollama at gemma4:26b");
 });
 
+test("explicit endpoint overrides reach the CLI preview without invoking a model", () => {
+  const env = {
+    DEMA_LM_STUDIO_URL: "http://127.0.0.1:11234/v1",
+    DEMA_LLAMACPP_URL: "http://127.0.0.1:18080",
+    DEMA_OLLAMA_URL: "http://127.0.0.1:21434",
+  };
+  for (const [provider, endpoint] of [
+    ["lmstudio", "http://127.0.0.1:11234/v1"],
+    ["llamacpp", "http://127.0.0.1:18080/v1"],
+    ["ollama", "http://127.0.0.1:21434"],
+  ]) {
+    const preview = JSON.parse(talkEnv(["hi", "--provider", provider, "--json"], env));
+    assert.equal(preview.provider, provider);
+    assert.equal(preview.target_endpoint, endpoint);
+    assert.equal(preview.consent_required, `GO: invoke local LLM via ${provider} at qwen2.5`);
+    assert.equal(preview.model_invoked, false);
+    assert.equal(preview.boundary.network_used, false);
+  }
+});
+
 test("flags WIN over env defaults", () => {
   const d = JSON.parse(
     talkEnv(["hi", "--provider", "llamacpp", "--json"], {
@@ -121,7 +144,7 @@ test("no env, no flags → kernel default (lmstudio / qwen2.5) preserved", () =>
 
 function talkAllowFail(args) {
   try {
-    return { out: execFileSync("node", [BIN, "talk", ...args], { encoding: "utf8" }), code: 0 };
+    return { out: talk(args), code: 0 };
   } catch (e) {
     return { out: (e.stdout || "") + (e.stderr || ""), code: e.status ?? 1 };
   }

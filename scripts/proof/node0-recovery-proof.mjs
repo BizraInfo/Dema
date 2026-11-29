@@ -16,9 +16,9 @@
 // the supervisor certifying its own recovery.
 //
 // ── BOUNDARY BINDING, EXERCISED NOT ASSERTED ──
-// It calls the real shipped `createNode0Adapter({ command })` against the
-// supervisor's --status mode, proving the Dema face can reach this runtime only
-// through the governed three-verb contract.
+// It explicitly selects the shipped shellout adapter against the supervisor's
+// --status mode, exercising the governed three-verb contract independently of
+// ambient gateway configuration.
 //
 // ── BOUNDARIES ──
 // No network, no model, no ambient daemon; every child reaped. Scoped temp
@@ -143,9 +143,14 @@ try {
   writeFileSync(artefact, `${JSON.stringify(observation, null, 2)}\n`);
 
   // ── the governed boundary, exercised against the real shipped adapter ──────
-  const bridged = await createNode0Adapter({
+  const adapter = createNode0Adapter({
+    adapterMode: "legacy-shellout",
     command: `${process.execPath} ${SUP} ${DEMA_HOME} --status`,
-  }).status();
+  });
+  const bridged = await adapter.status();
+  if (bridged?.adapter?.mode !== "legacy-shellout" || bridged.adapter.available !== true) {
+    throw new Error("recovery proof supervisor shellout unavailable");
+  }
 
   const report = {
     schema: "bizra.dema.node0_recovery_proof.v0.1",
@@ -165,8 +170,8 @@ try {
     controls: { no_supervisor_recovered: nc1Recovered, harness_started_b_accepted: nc2Accepted, alive_a_triggered_b: nc3Started },
     governed_boundary: {
       adapter: "packages/node-adapter/src/node0-adapter.js createNode0Adapter",
-      mode: bridged?.adapter?.mode ?? "legacy-shellout",
-      reachable_verbs: ["status", "listReceipts", "proposeBoundedDiagnostic"],
+      mode: bridged.adapter.mode,
+      reachable_verbs: Object.keys(adapter).filter((key) => typeof adapter[key] === "function"),
       status_schema: bridged?.schema ?? null,
       mission_executed: bridged?.missionExecuted ?? null,
     },
