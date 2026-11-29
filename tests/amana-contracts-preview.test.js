@@ -4,7 +4,8 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Readable, Writable } from "node:stream";
+import { PassThrough } from "node:stream";
+import { driveReviewedChat } from "./support/reviewed-chat.js";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
@@ -25,19 +26,6 @@ const modulePath = fileURLToPath(
 const shellPath = fileURLToPath(
   new URL("../packages/core/src/shell.js", import.meta.url),
 );
-
-function makeOutputSink() {
-  let output = "";
-  return {
-    output: new Writable({
-      write(chunk, _encoding, callback) {
-        output += chunk.toString();
-        callback();
-      },
-    }),
-    text: () => output,
-  };
-}
 
 test("buildAmanaContractsPreview emits a schema-tagged preview without authority", () => {
   const preview = buildAmanaContractsPreview();
@@ -219,10 +207,14 @@ test("interactive shell advertises and dispatches the Amana registry command", a
   assert.match(shellSource, /amana contracts preview/);
 
   const dispatched = [];
-  const sink = makeOutputSink();
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let transcript = "";
+  output.on("data", (data) => { transcript += data.toString("utf8"); });
+  driveReviewedChat({ stdin: input, stdout: output }, ["amana contracts preview", "exit"]);
   await runShell({
-    input: Readable.from(["amana contracts preview\nexit\n"]),
-    output: sink.output,
+    input,
+    output,
     greeting: "test",
     installSigintHandler: false,
     dispatchCommand(argv) {
@@ -231,5 +223,5 @@ test("interactive shell advertises and dispatches the Amana registry command", a
   });
 
   assert.deepEqual(dispatched, [["amana", "contracts", "preview"]]);
-  assert.match(sink.text(), /amana contracts preview/);
+  assert.match(transcript, /amana contracts preview/);
 });

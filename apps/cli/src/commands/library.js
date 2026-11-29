@@ -35,7 +35,12 @@ function argValue(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
-const gb = (b) => `${(b / 1000 ** 3).toFixed(1)} GB`;
+function formatSize(bytes) {
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1000 ** 2) return `${(bytes / 1000).toFixed(1)} KB`;
+  if (bytes < 1000 ** 3) return `${(bytes / 1000 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1000 ** 3).toFixed(1)} GB`;
+}
 
 function renderSummary(c) {
   const lines = [
@@ -44,10 +49,10 @@ function renderSummary(c) {
     `roots        ${c.provenance.roots.join(", ")}`,
     "",
     `files        ${c.totals.files.toLocaleString()}`,
-    `total        ${gb(c.totals.bytes)}`,
-    `  library    ${gb(c.totals.library_bytes)}`,
-    `  node space ${gb(c.totals.node_space_bytes)}   (VMs, model weights, OS images — not your work)`,
-    `  unshelved  ${gb(c.totals.unshelved_bytes)}   (taxonomy does not cover these)`,
+    `total        ${formatSize(c.totals.bytes)}`,
+    `  library    ${formatSize(c.totals.library_bytes)}`,
+    `  node space ${formatSize(c.totals.node_space_bytes)}   (VMs, model weights, OS images — not your work)`,
+    `  unshelved  ${formatSize(c.totals.unshelved_bytes)}   (taxonomy does not cover these)`,
     "",
     "SHELVES",
   ];
@@ -56,7 +61,15 @@ function renderSummary(c) {
     .sort((a, b) => b[1].bytes - a[1].bytes);
   for (const [name, v] of rows) {
     lines.push(
-      `  ${String(v.files).padStart(8)}  ${gb(v.bytes).padStart(10)}  ${name}${v.class === "node_space" ? "  ·node-space" : ""}`,
+      `  ${String(v.files).padStart(8)}  ${formatSize(v.bytes).padStart(10)}  ${name}${v.class === "node_space" ? "  ·node-space" : ""}`,
+    );
+  }
+  if (c.skipped.unreadable > 0) {
+    lines.unshift(
+      `Scan incomplete: ${c.skipped.unreadable} location(s) could not be read.`,
+      "Check the folder path and read permissions, then try again.",
+      "Counts cover readable files only; an unreadable folder is not an empty folder.",
+      "",
     );
   }
   lines.push("", "WHAT THIS DOES NOT PROVE");
@@ -102,7 +115,7 @@ function renderDedupe(p) {
     `candidates hashed ${p.candidates.files_to_hash.toLocaleString()} of ${p.candidates.files_total.toLocaleString()}`,
     `duplicate sets    ${p.duplicate_sets.toLocaleString()}`,
     `copies to move    ${p.atoms.length.toLocaleString()}`,
-    `reclaimable       ${gb(p.reclaimable_bytes)}`,
+    `reclaimable       ${formatSize(p.reclaimable_bytes)}`,
     "",
     "Run it through the steward, which backs up and writes undo receipts:",
     "  dema steward plan --job <plan.steward_job written to a file>",
@@ -185,5 +198,7 @@ export async function cmd_library(ctx) {
     process.stderr.write(`wrote ${out}\n`);
   }
   console.log(wantJson ? JSON.stringify(census, null, 2) : renderSummary(census));
-  return 0;
+  const exitCode = census.skipped.unreadable > 0 ? 1 : 0;
+  if (!ctx.interactive) process.exitCode = exitCode;
+  return exitCode;
 }

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { driveReviewedChat } from "./support/reviewed-chat.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
@@ -62,7 +63,7 @@ function runChat(home, lines) {
     child.stderr.on("data", (chunk) => (stderr += chunk.toString("utf8")));
     child.on("error", reject);
     child.on("close", (code) => resolve({ code, stdout, stderr }));
-    child.stdin.end(`${lines.join("\n")}\n`);
+    driveReviewedChat(child, lines);
   });
 }
 

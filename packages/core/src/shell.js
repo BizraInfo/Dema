@@ -1,21 +1,30 @@
 // Minimal interactive shell for `dema` (no-args invocation).
-// Honest, terse, non-magical. No history, no tab-completion, no multi-line.
+// TTY editing, completion, and session-only history; no command history file.
 // One prompt per turn. Each typed line dispatches to the same CLI surface
 // that `node apps/cli/src/index.js <args>` would handle.
 //
 // Why this shape:
 //   - L0/L2 only. The shell does not run actions; it only invokes the
 //     existing CLI subcommands which themselves carry the consent gates.
-//   - Ctrl+C and Ctrl+D both exit cleanly without leaving terminal in
-//     raw mode. No signal handlers we have to remember to undo.
+//   - Readline yields the terminal to foreground commands and restores it.
 //   - Tests can drive it via injected stdin/stdout streams.
 
+import { createHash, randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
-import { routeChatInput } from "./chat-router.js";
+import { EventEmitter } from "node:events";
+import { routeChatInput, SHELL_REGISTERED_COMMANDS } from "./chat-router.js";
 import { buildChatBanner } from "./chat-banner.js";
 import { readOperatorPreferredName } from "./operator-profile.js";
+import { createSpinner } from "./spinner.js";
 
 const PROMPT = "dema> ";
+const MAX_INTENTION_BYTES = 10_240;
+
+export function resolveShellInputMode({ requested, input, output, term } = {}) {
+  if (requested === "literal" || requested === "composer") return requested;
+  return input?.isTTY && output?.isTTY && typeof input.setRawMode === "function" &&
+    !input.readableEncoding && term !== "dumb" ? "composer" : "literal";
+}
 
 const HELP = [
   "Interactive Dema shell — same commands as the dema CLI.",
@@ -37,7 +46,8 @@ const HELP = [
   "  journey TEXT         preview the sovereign journey OS path",
   "  diagnostics plan     preview self-diagnostics harness",
   "  consent plan TEXT    preview a micro-consent scope",
-  "  mission draft TEXT   preview mission draft + consent plan",
+  "  mission draft [TEXT] preview mission draft + consent plan",
+  "                       TTY prompts when TEXT is omitted; blank cancels",
   "",
   "Local evidence:",
   "  receipts             list local receipts",
@@ -71,6 +81,10 @@ const HELP = [
   "                       micro-consent + RSI process-mining-of-self + 10 invariants",
   "",
   "Tasks:",
+  "  mission inventory --root FOLDER",
+  "                       review a real local inventory and its exact consent",
+  "  mission inventory status --mission ID",
+  "                       reopen the runtime-owned mission result",
   "  task NAME            run a registered task (read-only in this release)",
   "  help                 this list",
   "  exit | quit          leave the shell",
@@ -86,6 +100,9 @@ export async function runShell({
   noBanner = false,
   statusProvider = null,
   councilPatDispatchFormatter = null,
+  homeProvider = null,
+  registeredCommands = SHELL_REGISTERED_COMMANDS,
+  inputMode = "literal",
 } = {}) {
   if (typeof dispatchCommand !== "function") {
     throw new Error("runShell requires a dispatchCommand(argv) function.");
@@ -96,7 +113,7 @@ export async function runShell({
   const shouldInstallSigint = installSigintHandler ?? input === process.stdin;
 
   // Banner suppressed under non-TTY, --no-banner flag, or DEMA_BANNER_INTERACTIVE=0.
-  const isTTY = Boolean(output?.isTTY);
+  const isTTY = Boolean(input?.isTTY && output?.isTTY);
   const suppressBanner =
     noBanner ||
     !isTTY ||
@@ -104,7 +121,22 @@ export async function runShell({
     process.env.DEMA_BANNER_INTERACTIVE === "0";
 
   let chatBannerShown = false;
-  if (!suppressBanner) {
+  async function showHome({ details = false } = {}) {
+    const spinner = createSpinner({ stdout: output, label: "Opening your local workspace",
+      suppressed: !isTTY || Boolean(process.env.NO_COLOR) || Boolean(process.env.CI) || process.env.TERM === "dumb",
+    });
+    let text;
+    spinner.start();
+    try {
+      text = await homeProvider({ details });
+    } finally {
+      spinner.stop();
+    }
+    output.write(text + "\n\n");
+  }
+  if (homeProvider) {
+    await showHome();
+  } else if (!suppressBanner) {
     const human = await readOperatorPreferredName();
     const banner = buildChatBanner({ human, suppressed: false });
     if (banner) {
@@ -117,21 +149,34 @@ export async function runShell({
   // (formatBanner) block — operator name, node, gateway state, etc. all
   // already appear in the bordered chat banner. Skip the greeting when
   // the chat banner was rendered to avoid the stacked-banner duplication.
-  if (!chatBannerShown) {
+  if (!homeProvider && !chatBannerShown) {
     output.write(`${greeting}\n\n`);
   }
-  output.write(HELP);
+  if (!homeProvider) output.write(HELP);
+  if (isTTY) output.write("Write a goal or command. Review before sending. Ctrl+D leaves Dema.\n");
 
-  const rl = createInterface({
-    input,
-    output,
-    prompt: PROMPT,
-    terminal: false,
-  });
-
+  const composing = inputMode === "composer" && isTTY && typeof input.setRawMode === "function" &&
+    !input.readableEncoding && process.env.TERM !== "dumb";
+  if (inputMode === "composer") output.write(composing
+    ? "Composer: arrows, Home/End, Backspace/Delete edit; framed paste stays payload. Enter reviews; Ctrl+C cancels.\n"
+    : "Composer unavailable; using the literal input review.\n");
+  const rl = composing ? createComposer(input, output) : createInterface({ input, output, prompt: PROMPT, terminal: false });
+  const utf8Validator = new TextDecoder("utf-8", { fatal: true });
+  let invalidUtf8Input = false;
+  const onInputData = (chunk) => {
+    if (invalidUtf8Input) return;
+    try {
+      utf8Validator.decode(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk, { stream: true });
+    } catch {
+      invalidUtf8Input = true;
+    }
+  };
+  if (!composing) input.on("data", onInputData);
   let sigintCount = 0;
   let sigintTimer = null;
+  let commandRunning = false;
   const onSigint = () => {
+    if (commandRunning) return;
     sigintCount++;
     if (sigintCount >= 2) {
       output.write("\nGoodbye.\n");
@@ -147,11 +192,19 @@ export async function runShell({
   };
   if (shouldInstallSigint) {
     process.on("SIGINT", onSigint);
+    rl.on("SIGINT", onSigint);
   }
 
   return await new Promise((resolve) => {
     let closed = false;
     let resolved = false;
+    let intentState = "READY";
+    let intentionDraft = "";
+    let reviewedDigest = "";
+    let confirmationToken = "";
+    let editToken = "";
+    let editLines = [];
+    let editing = false;
     let processing = Promise.resolve();
 
     const cleanupAndResolve = () => {
@@ -159,7 +212,9 @@ export async function runShell({
       resolved = true;
       if (shouldInstallSigint) {
         process.removeListener("SIGINT", onSigint);
+        rl.removeListener("SIGINT", onSigint);
       }
+      input.removeListener("data", onInputData);
       if (sigintTimer) clearTimeout(sigintTimer);
       resolve({ exited: true });
     };
@@ -176,21 +231,104 @@ export async function runShell({
       if (!closed) rl.prompt();
     };
 
-    async function handleLine(rawLine) {
-      const line = rawLine.trim();
-      sigintCount = 0;
-      if (line === "") {
+    const draftDigest = (text) => createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
+    const clearDraft = () => {
+      intentionDraft = "";
+      reviewedDigest = "";
+      confirmationToken = "";
+      editToken = "";
+      editLines = [];
+      editing = false;
+    };
+    const refuseDraft = (reason, keepDraft = false) => {
+      intentState = "REFUSED";
+      output.write(`\nREFUSED · ${reason}; nothing was routed.\n`);
+      if (keepDraft && intentionDraft) showDraft("Prior confirmation refused; review this draft again.");
+      else {
+        clearDraft();
+        rl.setPrompt(PROMPT);
         promptIfOpen();
+      }
+    };
+    const cancelDraft = (reason = "operator_cancel") => {
+      clearDraft();
+      intentState = "CANCEL";
+      output.write(`\nCANCEL · ${reason}; nothing was routed.\n`);
+      rl.setPrompt(PROMPT);
+      promptIfOpen();
+    };
+    const appendDraftLine = (line, message = "Additional unframed input changed the draft; the previous confirmation is invalid.") => {
+      const separator = intentionDraft && !intentionDraft.endsWith("\n") ? "\n" : "";
+      const next = intentionDraft + separator + line;
+      if (Buffer.byteLength(next, "utf8") > MAX_INTENTION_BYTES) {
+        refuseDraft("draft_exceeds_10240_utf8_bytes");
         return;
       }
-      if (line === "exit" || line === "quit") {
+      intentionDraft = next;
+      intentState = "CAPTURE";
+      showDraft(message);
+    };
+
+    const showDraft = (message) => {
+      intentState = "REVIEW";
+      reviewedDigest = draftDigest(intentionDraft);
+      confirmationToken = randomBytes(16).toString("hex");
+      output.write("\n" + message + "\n--- intention draft ---\n");
+      output.write(escapeTerminalText(intentionDraft) + "\n");
+      output.write("--- end draft ---\n");
+      output.write(`Draft binding: sha256:${reviewedDigest}\n`);
+      output.write(`Actions: submit ${confirmationToken}\n`);
+      output.write(`Edit: edit ${confirmationToken}\nCancel: cancel ${confirmationToken}\nDetails: show ${confirmationToken}\n`);
+      output.write("This sends your request only. Action consent stays separate.\n");
+      rl.setPrompt("review> ");
+      promptIfOpen();
+    };
+
+    async function runCommand(argv) {
+      commandRunning = true;
+      try {
+        rl.pause();
+        const result = await dispatchCommand(argv);
+        if (result?.signal) {
+          output.write(`Command interrupted (${result.signal}).\n`);
+        }
+      } catch (err) {
+        output.write(`error: ${err?.message ?? String(err)}\n`);
+      } finally {
+        commandRunning = false;
+        if (!closed) rl.resume();
+      }
+    }
+
+    async function routeIntention(rawText) {
+      const line = rawText.trim() === "dema" ? "home" : rawText.replace(/^dema\s+/, "");
+      if (!line.trim()) return;
+      if (["exit", "quit"].includes(line.trim())) {
         output.write("Goodbye.\n");
         rl.close();
         return;
       }
-      if (line === "help") {
-        output.write(HELP);
-        promptIfOpen();
+      if (line.trim() === "help") {
+        if (homeProvider) {
+          output.write('Terminal shortcut: explore "/absolute/folder" — folder metadata only.\n');
+          await runCommand(["help"]);
+        } else output.write(HELP);
+        return;
+      }
+      if (homeProvider && ["home", "home --details", "active", "chat"].includes(line.trim())) {
+        await showHome({ details: line.trim() === "home --details" });
+        return;
+      }
+
+      const chatResult = routeChatInput(line, { registeredCommands });
+      // A close command name inside an explicit request (e.g. recover →
+      // recovery) must not turn the whole request into an unknown command.
+      const goalText = line.trim();
+      const isGoal = chatResult.intent === "unknown" ||
+        (chatResult.intent === "command-suggestion" && /^help\s+me\s+/i.test(goalText));
+      if (homeProvider && isGoal && /\s/.test(goalText) && !/^(?:GO:|explore(?:\s|$))/i.test(goalText)) {
+        output.write("I'll turn this into a mission draft; nothing has run.\n");
+        await runCommand(["mission", "draft", rawText.trim()]);
         return;
       }
 
@@ -198,73 +336,179 @@ export async function runShell({
       try {
         argv = tokenize(line);
       } catch (err) {
-        output.write(`error: ${err?.message ?? String(err)}\n`);
-        promptIfOpen();
+        output.write(`REFUSED · ${err?.message ?? String(err)}\n`);
         return;
       }
 
-      // Conversational fallback: route through chat-router before dispatch.
-      // If the input is a BIZRA concept, a greeting, a typo suggestion, or
-      // unknown, respond conversationally and skip the CLI dispatcher.
-      const currentStatus = statusProvider ? await statusProvider() : null;
-      const chatResult = routeChatInput(line, { status: currentStatus });
+      if (homeProvider && argv[0] === "explore") {
+        if (argv.length !== 2 || !argv[1].startsWith("/")) {
+          output.write('Choose an absolute folder: explore "/absolute/folder"\n');
+          return;
+        }
+        output.write("Reading folder metadata only; file contents stay unread.\n");
+        await runCommand(["library", "census", "--root", argv[1]]);
+        return;
+      }
       const PASS_THROUGH_INTENTS = new Set(["empty", "registered-command"]);
 
-      if (
-        chatResult.intent === "next-action" ||
-        chatResult.intent === "council-seat-pat-routing"
-      ) {
+      if (chatResult.intent === "next-action") {
+        const text = homeProvider
+          ? await homeProvider()
+          : routeChatInput(line, {
+              registeredCommands,
+              status: statusProvider ? await statusProvider() : null,
+            }).response;
+        if (homeProvider) output.write("Next safe action · review the current local state\n");
+        output.write(text + "\n");
+        return;
+      }
+
+      if (chatResult.intent === "council-seat-pat-routing") {
         output.write(chatResult.response + "\n");
-        promptIfOpen();
         return;
       }
 
       if (chatResult.intent === "council-seat-pat-dispatch") {
-        const text =
-          typeof councilPatDispatchFormatter === "function"
-            ? councilPatDispatchFormatter(chatResult)
-            : [
-                "> Council seat → PAT dispatch (CLI required)",
-                "",
-                `  Seat: ${chatResult.council_seat ?? "?"}`,
-                "  Run:  dema realm council-dispatch --seat <Seat> [--consent \"GO: ...\"]",
-              ].join("\n");
+        const text = typeof councilPatDispatchFormatter === "function"
+          ? councilPatDispatchFormatter(chatResult)
+          : [
+              "> Council seat → PAT dispatch (CLI required)",
+              "",
+              `  Seat: ${chatResult.council_seat ?? "?"}`,
+              "  Run:  dema realm council-dispatch --seat <Seat> [--consent \"GO: ...\"]",
+            ].join("\n");
         output.write(text + "\n");
-        promptIfOpen();
         return;
       }
 
       if (chatResult.intent === "dispatch-intent") {
         const cmd = chatResult.dispatchCommand ?? [];
         output.write(`Routing your request to: dema ${cmd.join(" ")}\n`);
-        try {
-          await dispatchCommand(cmd);
-        } catch (err) {
-          output.write(`error: ${err?.message ?? String(err)}\n`);
-        }
-        promptIfOpen();
+        await runCommand(cmd);
         return;
       }
 
       if (!PASS_THROUGH_INTENTS.has(chatResult.intent)) {
         output.write(chatResult.response + "\n");
+        return;
+      }
+
+      await runCommand(argv);
+    }
+
+    async function confirmReviewedDraft(rawLine) {
+      intentState = "CONFIRM";
+      if (draftDigest(intentionDraft) !== reviewedDigest || rawLine !== `submit ${confirmationToken}`) {
+        appendDraftLine(rawLine + "\n", "REFUSED · confirmation did not bind to the current reviewed draft.");
+        return;
+      }
+      const submitted = intentionDraft;
+      clearDraft();
+      intentState = "ROUTE";
+      output.write("Confirmation accepted. Routing one reviewed intention through the existing local path.\n");
+      try {
+        await routeIntention(submitted);
+      } finally {
+        if (!closed) {
+          intentState = "READY";
+          rl.setPrompt(PROMPT);
+          promptIfOpen();
+        }
+      }
+    }
+
+    async function handleLine(rawLine, payload = false) {
+      if (composing && closed) return;
+      if (invalidUtf8Input) {
+        refuseDraft("invalid_utf8_input; nothing was routed");
+        return;
+      }
+      sigintCount = 0;
+      if (intentState === "CANCEL" || intentState === "REFUSED") intentState = "READY";
+      if (intentState === "ROUTE" || intentState === "CONFIRM") return;
+
+      if (editing) {
+        if (!payload && rawLine === `:done ${editToken}`) {
+          const replacement = editLines.join("\n");
+          if (!replacement || Buffer.byteLength(replacement + "\n", "utf8") > MAX_INTENTION_BYTES) {
+            refuseDraft("edited_draft_empty_or_over_10240_utf8_bytes", true);
+            return;
+          }
+          intentionDraft = replacement + "\n";
+          editing = false;
+          editToken = "";
+          editLines = [];
+          showDraft("Draft edited. Nothing was routed.");
+          return;
+        }
+        if (!payload && rawLine === `:cancel ${editToken}`) {
+          editing = false;
+          editToken = "";
+          editLines = [];
+          showDraft("Edit canceled; the original draft is unchanged and its prior confirmation was invalidated.");
+          return;
+        }
+        editLines.push(rawLine);
+        if (Buffer.byteLength(editLines.join("\n") + "\n", "utf8") > MAX_INTENTION_BYTES) {
+          editLines = [];
+          refuseDraft("edited_draft_exceeds_10240_utf8_bytes", true);
+          return;
+        }
         promptIfOpen();
         return;
       }
 
-      try {
-        await dispatchCommand(argv);
-      } catch (err) {
-        output.write(`error: ${err?.message ?? String(err)}\n`);
+      if (intentState === "REVIEW") {
+        if (payload) {
+          appendDraftLine(rawLine + "\n");
+          return;
+        }
+        if (rawLine === `show ${confirmationToken}`) {
+          showDraft("Draft review.");
+          return;
+        }
+        if (rawLine === `cancel ${confirmationToken}`) {
+          cancelDraft("operator_cancelled_review");
+          return;
+        }
+        if (rawLine === `edit ${confirmationToken}` && draftDigest(intentionDraft) === reviewedDigest) {
+          editing = true;
+          editLines = [];
+          editToken = randomBytes(16).toString("hex");
+          intentState = "CAPTURE";
+          output.write(`Edit the draft, then type :done ${editToken}; type :cancel ${editToken} to keep the original.\n`);
+          rl.setPrompt("edit> ");
+          promptIfOpen();
+          return;
+        }
+        if (/^submit(?:\s|$)/.test(rawLine)) {
+          await confirmReviewedDraft(rawLine);
+          return;
+        }
+        appendDraftLine(rawLine + "\n");
+        return;
       }
-      promptIfOpen();
+
+      if (intentState === "CAPTURE") {
+        if (editing) return;
+        refuseDraft("capture_framing_invalid; no route was attempted");
+        return;
+      }
+
+      if (Buffer.byteLength(rawLine + "\n", "utf8") > MAX_INTENTION_BYTES) {
+        refuseDraft("draft_exceeds_10240_utf8_bytes");
+        return;
+      }
+      intentionDraft = rawLine + "\n";
+      intentState = "CAPTURE";
+      showDraft(composing ? "Composed request ready for review. Nothing was routed."
+        : "Unframed line received and held as a draft. No terminal paste framing was assumed.");
     }
 
-    rl.prompt();
-
-    rl.on("line", (rawLine) => {
+    rl.on("line", (rawLine, payload = false) => {
+      if (/^submit [0-9a-f]{32}$/.test(rawLine) && rl.history?.[0] === rawLine) rl.history.shift();
       processing = processing
-        .then(() => handleLine(rawLine))
+        .then(() => handleLine(rawLine, payload))
         .catch((err) => {
           output.write(`error: ${err?.message ?? String(err)}\n`);
           promptIfOpen();
@@ -274,9 +518,197 @@ export async function runShell({
 
     rl.on("close", () => {
       closed = true;
+      if (["CAPTURE", "REVIEW", "CONFIRM"].includes(intentState)) {
+        clearDraft();
+        intentState = "REFUSED";
+        output.write("\nREFUSED · input closed before a confirmed route; the draft was discarded.\n");
+      }
       maybeResolve();
     });
+    rl.on("input-refused", reason => refuseDraft(reason));
+    rl.on("input-cancel", () => cancelDraft("operator_cancelled_composition"));
+    rl.prompt();
   });
+}
+
+// Explicit composer only: framing is a mode contract, never proof of paste origin.
+function createComposer(input, output) {
+  const reader = new EventEmitter();
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const start = "\x1b[200~", end = "\x1b[201~";
+  const controls = [start, end, "\x1b[D", "\x1b[C", "\x1b[H", "\x1b[F", "\x1b[1~", "\x1b[4~", "\x1bOH", "\x1bOF", "\x1b[3~"];
+  const priorRaw = Boolean(input.isRaw);
+  let text = "", pending = "", prompt = PROMPT, cursor = 0;
+  let paste = false, payload = false, stopped = false, suspended = false, active = false, scheduled = false, skipLF = false;
+  const parts = () => [...segmenter.segment(text)].map(item => item.segment);
+  const reset = () => { text = ""; cursor = 0; payload = false; };
+  const display = value => escapeTerminalText(value).replaceAll("\n", "\\n");
+  function release() {
+    if (!active) return;
+    active = false;
+    try { output.write("\x1b[?2004l"); }
+    finally { input.setRawMode(priorRaw); }
+  }
+  function take() {
+    if (active) return;
+    input.setRawMode(true);
+    active = true;
+    try { output.write("\x1b[?2004h"); }
+    catch (error) { release(); throw error; }
+  }
+  function render() {
+    if (stopped || suspended) return;
+    take();
+    const all = parts();
+    // UTF-8 byte bounds are conservative viewport limits, not glyph widths.
+    // The terminal saves the actual cursor position, including wide glyphs.
+    const budget = Math.max(0, (output.columns || 80) - prompt.length - 4);
+    let left = "", right = "", first = cursor, last = cursor;
+    while (first > 0 && Buffer.byteLength(display(all[first - 1]) + left) <= Math.floor(budget / 2)) left = display(all[--first]) + left;
+    while (last < all.length && Buffer.byteLength(right + display(all[last])) <= budget - Buffer.byteLength(left)) right += display(all[last++]);
+    output.write(`\r\x1b[2K${prompt}${first ? "<" : ""}${left}\x1b7${right}${last < all.length ? ">" : ""}\x1b8`);
+  }
+  function insert(value) {
+    const all = parts();
+    const before = all.slice(0, cursor).join("");
+    const next = before + value + all.slice(cursor).join("");
+    if (Buffer.byteLength(next + "\n") > MAX_INTENTION_BYTES) throw new Error("draft_exceeds_10240_utf8_bytes");
+    text = next;
+    cursor = [...segmenter.segment(text)].filter(item => item.index < before.length + value.length).length;
+  }
+  function fail(reason) {
+    if (stopped) return;
+    try { reader.emit("input-refused", reason); }
+    finally { reader.close(); }
+  }
+  function pump() {
+    scheduled = false;
+    if (stopped || suspended || !pending) return;
+    try {
+      while (pending) {
+        if (paste) {
+          if (pending.startsWith(start)) throw new Error("nested_paste_frame");
+          if (pending.startsWith(end)) { paste = false; pending = pending.slice(end.length); continue; }
+          if (start.startsWith(pending) || end.startsWith(pending)) break;
+          if (/^\x1b\[20[01]/u.test(pending)) throw new Error("malformed_paste_frame");
+          const at = pending.indexOf("\x1b");
+          const length = at < 0 ? pending.length : at || 1;
+          insert(pending.slice(0, length));
+          pending = pending.slice(length);
+          continue;
+        }
+        if (pending[0] === "\x1b") {
+          skipLF = false;
+          const key = controls.find(value => pending.startsWith(value));
+          if (!key) {
+            if (controls.some(value => value.startsWith(pending))) break;
+            throw new Error("unsupported_composer_escape");
+          }
+          pending = pending.slice(key.length);
+          if (key === end) throw new Error("unexpected_paste_terminator");
+          if (key === start) { paste = true; payload = true; continue; }
+          const all = parts();
+          if (key === "\x1b[D") cursor = Math.max(0, cursor - 1);
+          else if (key === "\x1b[C") cursor = Math.min(all.length, cursor + 1);
+          else if (["\x1b[H", "\x1b[1~", "\x1bOH"].includes(key)) cursor = 0;
+          else if (["\x1b[F", "\x1b[4~", "\x1bOF"].includes(key)) cursor = all.length;
+          else { all.splice(cursor, 1); text = all.join(""); }
+          continue;
+        }
+        const character = pending[0];
+        if (skipLF && character === "\n") { skipLF = false; pending = pending.slice(1); continue; }
+        skipLF = false;
+        if (character === "\r" || character === "\n") {
+          pending = pending.slice(1);
+          skipLF = character === "\r";
+          const line = text, framed = payload;
+          reset();
+          output.write("\n");
+          reader.emit("line", line, framed);
+          scheduled = true;
+          setImmediate(pump);
+          return;
+        }
+        if (character === "\x04") { reader.close(); return; }
+        if (character === "\x03") { reset(); pending = ""; reader.emit("input-cancel"); break; }
+        if (character === "\x7f" || character === "\b") {
+          const all = parts();
+          if (cursor) all.splice(--cursor, 1);
+          text = all.join(""); pending = pending.slice(1); continue;
+        }
+        if (character < " " && character !== "\t") throw new Error("unsupported_composer_control");
+        const plain = pending.match(/^[^\x00-\x1f\x7f]+/u)?.[0] || character;
+        insert(plain); pending = pending.slice(plain.length);
+      }
+      render();
+    } catch (error) { fail(error.message); }
+  }
+  const onData = chunk => {
+    if (stopped || suspended) return;
+    if (chunk.length + Buffer.byteLength(pending) > MAX_INTENTION_BYTES * 4) {
+      fail("composer_input_buffer_exceeds_limit"); return;
+    }
+    try {
+      if (typeof chunk === "string") throw new Error("composer_requires_raw_utf8_bytes");
+      pending += decoder.decode(chunk, { stream: true });
+    } catch { fail("invalid_utf8_input"); return; }
+    if (!scheduled) pump();
+  };
+  const onEnd = () => {
+    try { decoder.decode(); }
+    catch { fail("invalid_utf8_input_at_eof"); return; }
+    if (paste || pending || text) fail("incomplete_composition_at_eof");
+    else reader.close();
+  };
+  const onError = () => fail("composer_input_error");
+  reader.setPrompt = value => { prompt = value; };
+  reader.prompt = render;
+  reader.pause = () => {
+    suspended = true; pending = ""; paste = false; skipLF = false; reset(); input.pause();
+    input.removeListener("data", onData);
+    try { decoder.decode(); }
+    catch {
+      fail("invalid_utf8_input_at_handoff");
+      throw new Error("invalid_utf8_input_at_handoff");
+    } finally { release(); }
+  };
+  reader.resume = () => {
+    if (stopped) return;
+    if (input.readableEnded) { reader.close(); return; }
+    suspended = false; take(); input.on("data", onData); input.resume();
+  };
+  reader.close = () => {
+    if (stopped) return;
+    stopped = true; pending = ""; reset();
+    input.pause();
+    input.removeListener("data", onData);
+    input.removeListener("end", onEnd);
+    input.removeListener("close", onEnd);
+    input.removeListener("error", onError);
+    output.removeListener("resize", render);
+    try { release(); }
+    finally { reader.emit("close"); }
+  };
+  input.on("data", onData); input.on("end", onEnd); input.on("close", onEnd); input.on("error", onError);
+  output.on("resize", render);
+  return reader;
+}
+
+function escapeTerminalText(value) {
+  return Array.from(value, (character) => {
+    if (character === "\n") return "\n";
+    if (character === "\t") return "\\t";
+    if (character === "\r") return "\\r";
+    const code = character.codePointAt(0);
+    const invisible = /[\p{Cf}\p{Zl}\p{Zp}]/u.test(character) || (code !== 0x20 && /\p{Zs}/u.test(character));
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || invisible) {
+      return code <= 0xff
+        ? `\\x${code.toString(16).padStart(2, "0")}`
+        : `\\u{${code.toString(16)}}`;
+    }
+    return character;
+  }).join("");
 }
 
 // Minimal shell-style tokenizer — supports double-quoted strings and

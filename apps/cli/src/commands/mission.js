@@ -1518,19 +1518,31 @@ export async function cmd_mission(ctx) {
   }
   if (subcommand === "draft") {
     const json = argv.includes("--json");
-    const intent = argv
+    let intent = argv
       .slice(2)
       .filter((arg) => arg !== "--json")
       .join(" ")
       .trim();
-    if (!intent)
-      throw new Error('Usage: dema mission draft [--json] "<intent>"');
+    if (!intent && !json && process.stdin.isTTY && process.stdout.isTTY) {
+      const { createInterface } = await import("node:readline/promises");
+      const prompt = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        intent = (await prompt.question("Mission intent (blank cancels): ")).trim();
+      } finally {
+        prompt.close();
+      }
+      if (!intent) {
+        console.log("Draft cancelled. No state changed.");
+        return;
+      }
+    }
+    if (!intent) throw new Error('Usage: dema mission draft [--json] "<intent>"');
     const draft = buildMissionDraftPreview({ intent });
     draft.pre_execution_manifest = buildMissionManifest("health_snapshot", {
       now: new Date(),
     });
     console.log(
-      json ? JSON.stringify(draft, null, 2) : formatMissionDraftPreview(draft),
+      json ? JSON.stringify(draft, null, 2) : formatMissionDraftPreview(draft, { compact: Boolean(process.stdout.isTTY) }),
     );
     process.exit(process.exitCode ?? 0);
   }

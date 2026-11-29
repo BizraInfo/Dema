@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { cmd_language } from "./commands/language.js";
 import { cmd_journey } from "./commands/journey.js";
 import { cmd_node_registry } from "./commands/node-registry.js";
@@ -95,8 +97,6 @@ import { cmd_canon } from "./commands/canon.js";
 import { cmd_hardware } from "./commands/hardware.js";
 import { cmd_adk } from "./commands/adk.js";
 import { cmd_homebase, runHomebaseInvocation } from "./commands/homebase.js";
-import { createNode0Adapter } from "../../../packages/node-adapter/src/node0-adapter.js";
-import { readOperatorPreferredName } from "../../../packages/core/src/operator-profile.js";
 import {
   screenProposal,
   signReceipt,
@@ -114,7 +114,7 @@ import {
   buildOnboardingGuide,
   formatOnboardingGuide,
 } from "../../../packages/core/src/onboarding.js";
-import { runShell } from "../../../packages/core/src/shell.js";
+import { resolveShellInputMode, runShell } from "../../../packages/core/src/shell.js";
 import {
   buildCouncilSeatPatDispatchPreview,
   formatCouncilSeatPatDispatchResponse,
@@ -135,14 +135,7 @@ import {
 } from "../../../packages/core/src/help-topics.js";
 // think imports moved to commands/think.js
 
-const adapter = createNode0Adapter();
-
-async function statusWithLocalIdentity() {
-  const status = await adapter.status();
-  if (status?.human) return status;
-  const human = await readOperatorPreferredName();
-  return human ? { ...status, human } : status;
-}
+import { readCliRepositoryBinding as readFirstLookRepositoryBinding } from "./repository-binding.js";
 
 function argValue(argv, name) {
   const index = argv.indexOf(name);
@@ -152,9 +145,10 @@ function argValue(argv, name) {
 const HELP = `Dema CLI
 
 Usage:
-  dema              Sovereign Homebase — orientation + one safe next step
+  dema              Open the interactive terminal on a TTY; local preview otherwise
   dema --safe       Sovereign Recovery Shell — read-only local orientation
-  dema chat         Interactive shell (same surface as the bare CLI)
+  dema chat [--compose | --literal]
+                    Interactive shell; capable TTYs use cursor editing with framed-paste quarantine by default
 
 Orientation:
   dema welcome      Show the first-run orientation
@@ -238,8 +232,12 @@ Orientation:
   dema season save --season <id> --mission <id> --phase <PHASE> --next <ACTION> --repo-commit <sha40> --repo-tree <sha40> [--step <s>]... [--must-not-repeat <s>]... [--pending-consent none|<phrase>::<scope>]... [--from <state.json>] [--dema-home <path>] [--json]
                     Durably persist ONE bounded season checkpoint under DEMA_HOME:
                     content-addressed state + save receipt + atomically replaced HEAD.
+  dema return [--season <id>] [--json]
+                    Read-only Workshop: review a saved Season without resuming work
   dema season status [--season <id>] [--dema-home <path>] [--json]
                     Verify and report the authoritative checkpoint (read-only; typed EMPTY when none)
+  dema season select --season <id> [--dema-home <path>] [--json]
+                    Choose the ongoing saved history for future launches; no mission or consent change
   dema season resume [--season <id>] [--repo-commit <sha40>] [--repo-tree <sha40>] [--dema-home <path>] [--json]
                     Reconstruct the continuation from stored bytes alone — no chat history,
                     no execution, pending consent preserved as pending
@@ -579,8 +577,8 @@ Preview planning:
                     Preview self-diagnostics harness; does not run checks
   dema consent plan [--json] "<intent>"
                     Preview a micro-consent scope; does not approve or execute
-  dema mission draft [--json] "<intent>"
-                    Preview Intent -> MissionDraft -> ConsentPlan
+  dema mission draft ["<intent>"] [--json]
+                    TTY prompts when omitted; scripts and --json require intent
   dema mission propose [--consent "GO: Node0 bounded diagnostic activation only"]
                     Preview ARTIFACT-011 readiness; does not execute runtime
   dema model-broker route --task <kind> [--required-role <role>]
@@ -755,13 +753,14 @@ Tasks and views:
 
 Dema v{{DEMA_VERSION}} — Active Command Kernel. Local-first. Consent-bound. Receipt-aware.`;
 
-// Top-level tokens the switch handles. Used by the command suggester only.
+// Canonical command names for suggestions, terminal routing, and completion.
 const REGISTERED_COMMANDS_LIST = [
   {
     command: "season",
     description:
-      "durable local season state: save / status / resume a bounded continuation checkpoint",
+      "durable local season state: save / select / status / resume a bounded continuation checkpoint",
   },
+  { command: "return", description: "open the read-only Workshop for a saved Season" },
   { command: "status", description: "show Node0 readiness" },
   { command: "status:json", description: "machine-readable status" },
   { command: "state", description: "Node0 state preview" },
@@ -1008,8 +1007,11 @@ async function cmdActive() {
   return runActiveKernel({ interactive: process.stdin.isTTY });
 }
 
-async function cmdChat() {
-  return runActiveKernel({ interactive: true, force: true });
+async function cmdChat({ argv }) {
+  const requested = argv.includes("--literal") ? "literal" : argv.includes("--compose") ? "composer" : undefined;
+  return runActiveKernel({ interactive: true, force: true, inputMode: resolveShellInputMode({
+    requested, input: process.stdin, output: process.stdout, term: process.env.TERM,
+  }) });
 }
 
 async function cmdWelcome() {
@@ -1358,6 +1360,7 @@ const COMMAND_TABLE = {
   diagnostics: cmd_diagnostics,
   consent: cmd_consent,
   mission: cmd_mission,
+  return: async (ctx) => (await import("./commands/return.js")).cmd_return(ctx),
   season: cmd_season,
   recovery: cmd_recovery,
   founder: cmd_founder,
@@ -1431,6 +1434,17 @@ async function dispatch(argv, { interactive = false } = {}) {
     !argv.includes("--chat") &&
     !argv.includes("--interactive");
   if (isBareInvocation) {
+    if (
+      !interactive &&
+      process.stdin.isTTY &&
+      process.stdout.isTTY &&
+      !argv.includes("--json") &&
+      !argv.includes("--safe") &&
+      !process.env.DEMA_NO_TUI &&
+      process.env.NODE_ENV !== "test"
+    ) {
+      return runActiveKernel({ interactive: true });
+    }
     const wantJson =
       argv.includes("--json") ||
       (!interactive &&
@@ -1446,11 +1460,16 @@ async function dispatch(argv, { interactive = false } = {}) {
       introStream.write(renderIntroLine() + "\n\n");
       if (command !== "--safe") await recordIntroSeen({ home: demaHome });
     }
-    const { gatherFirstLookContext, buildFirstLookHome, renderFirstLookHome } =
+    const {
+      gatherFirstLookContext,
+      buildFirstLookHome,
+      renderFirstLookHome,
+    } =
       await import("../../../packages/core/src/dema-first-look-home.js");
     const { resolveFormatterOptsFromEnv } =
       await import("../../../packages/core/src/tui-formatter.js");
-    const ctx = await gatherFirstLookContext({ demaHome });
+    const repositoryBinding = await readFirstLookRepositoryBinding();
+    const ctx = await gatherFirstLookContext({ demaHome, repositoryBinding });
     const envelope = buildFirstLookHome(ctx);
     if (wantJson) {
       process.stdout.write(JSON.stringify(envelope, null, 2) + "\n");
@@ -1493,15 +1512,46 @@ async function dispatch(argv, { interactive = false } = {}) {
   return { refused: true, reason: "unknown_command" };
 }
 
-async function runActiveKernel({ interactive = false, force = false } = {}) {
-  const inputs = await gatherBannerInputs();
-  const banner = formatBanner(inputs);
-
+async function runActiveKernel({ interactive = false, force = false, inputMode } = {}) {
   if (interactive) {
+    const {
+      gatherFirstLookContext,
+      buildFirstLookHome,
+      renderFirstLookHome,
+    } =
+      await import("../../../packages/core/src/dema-first-look-home.js");
+    const { resolveFormatterOptsFromEnv } =
+      await import("../../../packages/core/src/tui-formatter.js");
     await runShell({
-      greeting: banner,
-      dispatchCommand: (argv) => dispatch(argv, { interactive: true }),
-      statusProvider: () => statusWithLocalIdentity(),
+      inputMode: inputMode ?? resolveShellInputMode({
+        input: process.stdin, output: process.stdout, term: process.env.TERM,
+      }),
+      homeProvider: async ({ details = false } = {}) => {
+        const repositoryBinding = await readFirstLookRepositoryBinding();
+        const context = await gatherFirstLookContext({ repositoryBinding });
+        return renderFirstLookHome(
+          buildFirstLookHome(context),
+          {
+            ...resolveFormatterOptsFromEnv(process.env),
+            compact: !details,
+            width: Math.min(process.stdout.columns || 76, resolveFormatterOptsFromEnv(process.env).width),
+          },
+        );
+      },
+      registeredCommands: REGISTERED_COMMANDS_LIST,
+      // One-shot handlers may exit; their status must not end the terminal.
+      dispatchCommand: (argv) =>
+        new Promise((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            [fileURLToPath(import.meta.url), ...argv],
+            { stdio: "inherit" },
+          );
+          child.once("error", reject);
+          child.once("exit", (code, signal) =>
+            resolve({ exit_code: code, signal }),
+          );
+        }),
       councilPatDispatchFormatter: (chatResult) => {
         const preview = buildCouncilSeatPatDispatchPreview({
           seat: chatResult.council_seat,
@@ -1513,6 +1563,8 @@ async function runActiveKernel({ interactive = false, force = false } = {}) {
     process.exit(process.exitCode ?? 0);
   }
 
+  const inputs = await gatherBannerInputs();
+  const banner = formatBanner(inputs);
   console.log(banner);
   if (force) {
     // chat was requested but we aren't in a TTY. Be explicit.
@@ -1529,10 +1581,8 @@ const isDirectInvocation =
 if (isDirectInvocation) {
   dispatch(process.argv.slice(2))
     .then((result) => {
-      // Refusal sentinel from the task gate translates to exit 1 only at
-      // the top-level CLI boundary. Inside `dema chat` (where dispatch is
-      // invoked from runShell) the refusal stays a per-turn outcome and
-      // does not taint the parent process exit code.
+      // Refusals exit the command process. The continuing terminal owns a
+      // separate foreground child, so a refusal does not end the session.
       if (result?.refused) process.exit(1);
     })
     .catch((error) => {

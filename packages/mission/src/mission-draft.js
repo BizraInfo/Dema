@@ -88,7 +88,24 @@ function appendPermissions(lines, permissions) {
   if (permissions.length === 0) lines.push("  - none detected");
 }
 
-export function formatMissionDraftPreview(draft) {
+export function formatMissionDraftPreview(draft, { compact = false } = {}) {
+  if (compact) {
+    const literal = value => JSON.stringify(String(value)).replace(/\p{Cf}/gu, ch => `\\u{${ch.codePointAt(0).toString(16)}}`);
+    const lines = ["DEMA · Mission draft", "", "Your goal", literal(draft.mission.natural_language), "", "Proposed access"];
+    for (const permission of draft.consent_plan.permissions) {
+      lines.push(`  ${literal(permission.action)} · ${literal(permission.resource_id)}`);
+    }
+    if (!draft.consent_plan.permissions.length) lines.push("  No concrete access identified yet.");
+    for (const note of draft.consent_plan.analogical_notes) lines.push(`  ${literal(note.note)}`);
+    lines.push("", "Next step");
+    if (!draft.consent_plan.actuator_classes.length) {
+      lines.push("  Name the folder and the outcome you want.", "  For a metadata-only folder inventory:", "  mission inventory --root /absolute/folder");
+    } else {
+      lines.push("  Review this scope before requesting a governed action.");
+    }
+    lines.push("", "Draft only. Nothing has run or changed.", "No model called. No action authorized.", 'Full details: dema mission draft "YOUR GOAL" --json');
+    return lines.join("\n");
+  }
   const lines = [
     "DEMA Mission Draft Preview",
     "",

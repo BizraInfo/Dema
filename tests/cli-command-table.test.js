@@ -98,6 +98,7 @@ const COMMAND_SURFACE = [
   "recovery",
   "founder",
   "voice",
+  "return",
   "receipts",
   "receipt",
   "memory",

@@ -79,6 +79,16 @@ node --test --test-name-pattern="bounded diagnostic" tests/status.test.js
 
 ## Test surfaces
 
+### TASK-117 terminal convergence
+
+| Test file | Surface covered |
+| --- | --- |
+| `tests/dema-companion-front-door.test.js` | Compact home, reviewed input, and scoped metadata census. |
+| `tests/dema-terminal-workshop.test.js` | Read-only Workshop dispatch and Season selection refusal. |
+| `tests/return-quest-receipt-correspondence.test.js` | Receipt resolution, wrong or unbound attempts, and fail-closed action classification. |
+| `tests/return-quest-screen.test.js` | Workshop projection and rendering. |
+| `tests/release-source-binding.test.js` | Git-less release tree and commit object correspondence; refuses byte, mode and manifest drift. |
+
 ### Node0 Genesis final-sprint candidate checks (2026-09-10)
 
 These rows cover the locally merged governed runtime and its DEMA bridge. They

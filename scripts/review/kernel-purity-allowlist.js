@@ -15,6 +15,8 @@ export const NONCORE_IO_TIER_ALLOWLIST = Object.freeze({
     "mkdir/readFile/writeFile/rename/unlink scoped to DEMA_HOME||~/.dema; appends agents/flywheel-xp-state.ndjson via atomic tmp+rename; network_used:false.",
   "packages/installer/src/dema-recovery.js":
     "Bounded read-only walk of DEMA_HOME (readdirSync/openSync/readFileSync/fstatSync) to sha256 each file; capped MAX_FILES=20000, MAX_DEPTH=24, skips symlinks; read_only:true, network_used:false.",
+  "packages/installer/src/release-source-binding.js":
+    "Read-only installed source observation: bounded traversal of the executing Dema bundle and its fixed sibling release manifest; regular files only, no symlink leaves, no writes, network, process spawn or authority.",
   "packages/installer/src/setup.js":
     "Creates/reads/removes the local Dema home (~/.dema or DEMA_HOME): mkdir receipts/memory/logs/skills, exclusive-create JSON (wx), sha256File reads, consent-gated rm restricted to validated owned paths (validateRemoveRoot blocks fs-root/homedir/cwd/symlink). No network/child_process.",
   "packages/memory/src/memory-store.js":

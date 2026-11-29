@@ -137,6 +137,8 @@ function wrap(s, width) {
   return lines;
 }
 
+export { wrap as wrapTerminalText };
+
 function lineBox(content, opts) {
   const { width, c } = opts;
   const inner = width - 4;

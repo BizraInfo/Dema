@@ -76,6 +76,15 @@ export const STATE_FIELDS = Object.freeze([
 ]);
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export const SEASON_SELECTION_SCHEMA = "bizra.dema.node0_season_selection.v0.1";
+// A selection locates an existing history; it carries no mission state or consent.
+export function isValidSeasonSelection(selection) {
+  return selection !== null && typeof selection === "object" && !Array.isArray(selection) &&
+    Object.keys(selection).length === 2 &&
+    selection.schema === SEASON_SELECTION_SCHEMA &&
+    typeof selection.season_id === "string" && ID_RE.test(selection.season_id);
+}
+
 const SHA40_RE = /^[0-9a-f]{40}$/;
 const TAGGED_SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;

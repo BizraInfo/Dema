@@ -1,19 +1,25 @@
 import test from "node:test";
+import { driveReviewedChat } from "./support/reviewed-chat.js";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadSeasonHead, resumeSeason, saveSeasonState } from "../packages/receipts/src/season-state-store.js";
 import { saveDemaRealmCheckpoint } from "../packages/core/src/dema-realm-checkpoint-writer.js";
-import { gatherFirstLookContext, buildFirstLookHome } from "../packages/core/src/dema-first-look-home.js";
+import { gatherFirstLookContext as gather, buildFirstLookHome } from "../packages/core/src/dema-first-look-home.js";
 
 const CLI = fileURLToPath(new URL("../apps/cli/src/index.js", import.meta.url));
 const REPO = fileURLToPath(new URL("../", import.meta.url));
-const COMMIT = "a".repeat(40);
-const TREE = "b".repeat(40);
+const git = (ref) => execFileSync("git", ["rev-parse", ref], { cwd: REPO, encoding: "utf8" }).trim();
+const COMMIT = git("HEAD");
+const TREE = git("HEAD^{tree}");
+const gatherFirstLookContext = (args) => gather({
+  repositoryBinding: { ok: true, commit: COMMIT, tree: TREE },
+  ...args,
+});
 const SEASON = "node0-slice-a-owner";
 
 const baseState = (over = {}) => ({
@@ -77,7 +83,7 @@ function runChat(home, lines) {
     child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", reject);
     child.on("close", (code) => resolve({ code, stdout, stderr }));
-    child.stdin.end(`${lines.join("\n")}\n`);
+    driveReviewedChat(child, lines);
   });
 }
 
@@ -134,6 +140,23 @@ test("Slice A owner map: verified Season HEAD is authoritative and projections a
     await seedRealmProjection(home);
     const withRealm = await gatherFirstLookContext({ demaHome: home });
     assert.equal(withRealm.continuation.projections.realm_checkpoint.status, "MATCHING");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a valid Season cannot supply or override the executing identity", async () => {
+  const home = await newHome();
+  try {
+    const saved = await saveSeasonState({ demaHome: home, state: baseState({ repository_commit: "f".repeat(40) }) });
+    assert.equal(saved.ok, true);
+    const unbound = await gather({ demaHome: home });
+    assert.equal(unbound.continuation.reason, "executing_repository_binding_required");
+    const measured = await runFirstLook(home);
+    assert.equal(measured.continuation.status, "BLOCKED");
+    assert.equal(measured.continuation.reason, "repository_commit_mismatch");
+    assert.equal(measured.continuation.mission_id, undefined);
+    assert.equal(measured.continuation.authority_delta, 0);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

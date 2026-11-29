@@ -25,15 +25,10 @@ test("live parity report passes on current matrix + registry", () => {
     JSON.stringify(report.findings, null, 2),
   );
   assert.equal(verifyConsentBridgeParityReport(report).ok, true);
-  // 6 = node0 · status · status:json · talk · llm-invoke · ask.
-  // CLAIMS-TO-CODE-CORRESPONDENCE-1A removed `task` from this set: it was
-  // declared external_runtime while packages/tasks/src/bounded-task-runner.js
-  // states "no shell exec, no mutation, no network of its own" and
-  // packages/core/src/approval-gate.js makes no transport call. The previous
-  // comment also listed `models` (which never declared the class) and omitted
-  // `status:json` (which does). Bump deliberately when an external_runtime
-  // command lands — never to chase red.
-  assert.equal(report.external_runtime_command_count, 6);
+  // Mission inventory has a governed loopback client. Return has no runtime transport.
+  assert.deepEqual([...report.external_runtime_commands].sort(), [
+    "ask", "llm-invoke", "mission", "node0", "status", "status:json", "talk",
+  ]);
 });
 
 test("fails when external_runtime command drops bridge reference", () => {
