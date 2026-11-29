@@ -283,3 +283,125 @@ test("buildCrossRepoGenesisProvenanceReport redacts local paths by default", asy
     );
   }
 });
+
+// ── NODE0-PROVENANCE-ADMISSION-1A ──────────────────────────────────────────
+// A path hit is a LEAD, not an admission verdict.
+//
+// The 1A classifier mapped every unmatched Dema path to CURRENT_CANON, which
+// maps to INHERIT_ACTIVE. The local scan matches FILENAMES against terms like
+// "receipt" and "genesis", so a temporary stylesheet named
+// receipt-print-stylesheet.css was admitted as active canon on a name match
+// alone. Same defect class as a receipt count standing in for mission
+// execution: a weak observation promoted into a decisive verdict.
+//
+// The correction keeps the hit DISCOVERABLE — it stays in artifacts[] with its
+// query and evidence — and removes the ADMISSION: path_match never inherits.
+
+test("a path_match alone cannot admit an unmatched Dema artifact as current canon", () => {
+  assert.equal(
+    classifyArtifact({
+      repoName: "Dema",
+      filePath: "tmp/receipt-print-stylesheet.css",
+      archived: false,
+      canonRole: "CURRENT_CANON",
+      evidence: "path_match",
+    }),
+    "PATH_MATCH_LEAD",
+  );
+});
+
+test("explicit canon path rules outrank path_match evidence (policy, not accident)", () => {
+  const cases = [
+    ["packages/genesis/src/block0-live-readiness.js", "CURRENT_CANON"],
+    ["docs/block0/README.md", "CURRENT_CANON"],
+    ["docs/_absorbed/legacy-genesis.md", "HISTORICAL_CANON"],
+    ["docs/08-quality/receipt-audit.md", "HISTORICAL_CANON"],
+  ];
+  for (const [filePath, expected] of cases) {
+    assert.equal(
+      classifyArtifact({
+        repoName: "Dema",
+        filePath,
+        archived: false,
+        canonRole: "CURRENT_CANON",
+        evidence: "path_match",
+      }),
+      expected,
+      `${filePath} is governed by an explicit rule, not by a term hit`,
+    );
+  }
+});
+
+test("content-matched evidence still admits an unmatched Dema path as canon", () => {
+  assert.equal(
+    classifyArtifact({
+      repoName: "Dema",
+      filePath: "packages/core/src/genesis-key-derivation.js",
+      archived: false,
+      canonRole: "CURRENT_CANON",
+      evidence: "func deriveGenesisKey(seed Ed25519 fragment",
+    }),
+    "CURRENT_CANON",
+    "a substring of the file body is stronger evidence than its filename",
+  );
+});
+
+test("PATH_MATCH_LEAD asks the operator to verify, never to inherit", () => {
+  assert.equal(migrationDecision("PATH_MATCH_LEAD"), "OPERATOR_VERIFY_ON_DISK");
+});
+
+test("the report keeps a path_match lead discoverable while removing it from inherit", async () => {
+  const report = await buildCrossRepoGenesisProvenanceReport({
+    skipGh: true,
+    artifactOverrides: [
+      {
+        repo: "BizraInfo/Dema",
+        path: "tmp/receipt-print-stylesheet.css",
+        source: "local_path_scan",
+        query: "receipt",
+        evidence: "path_match",
+      },
+      {
+        repo: "BizraInfo/Dema",
+        path: "packages/genesis/src/block0-manifest.js",
+        source: "local_path_scan",
+        query: "block0",
+        evidence: "path_match",
+      },
+    ],
+    block0LiveReadiness: { operator_pubkey_present: false, ceremony_required: true },
+  });
+
+  const lead = report.artifacts.find(
+    (a) => a.path === "tmp/receipt-print-stylesheet.css",
+  );
+  assert.equal(lead.status_class, "PATH_MATCH_LEAD");
+  assert.equal(lead.migration_decision, "OPERATOR_VERIFY_ON_DISK");
+  assert.equal(lead.query, "receipt", "the hit stays discoverable");
+  assert.equal(lead.evidence, "path_match");
+
+  assert.ok(
+    !report.decision_matrix.inherit.includes(
+      "BizraInfo/Dema:tmp/receipt-print-stylesheet.css",
+    ),
+    "a filename hit must not occupy the inherit list",
+  );
+  assert.ok(
+    report.decision_matrix.inherit.includes(
+      "BizraInfo/Dema:packages/genesis/src/block0-manifest.js",
+    ),
+    "the explicit genesis rule still inherits",
+  );
+  assert.ok(report.decision_matrix.operator_review_count >= 1);
+});
+
+test("a path_match lead does not block the key-ceremony gate", () => {
+  const gate = deriveNextGate({
+    artifacts: [
+      { status_class: "PATH_MATCH_LEAD", migration_decision: "OPERATOR_VERIFY_ON_DISK" },
+    ],
+    block0LiveReadiness: { ceremony_required: true },
+    operatorPubkeyPresent: false,
+  });
+  assert.equal(gate.gate, "NODE0-GENESIS-KEY-CEREMONY-1A");
+});
