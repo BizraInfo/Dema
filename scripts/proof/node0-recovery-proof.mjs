@@ -145,7 +145,13 @@ try {
   // ── the governed boundary, exercised against the real shipped adapter ──────
   const adapter = createNode0Adapter({
     adapterMode: "legacy-shellout",
-    command: `${process.execPath} ${SUP} ${DEMA_HOME} --status`,
+    // CodeRabbit finding (node0-recovery-proof.mjs:147): every interpolated
+    // path must stay ONE argv token. parseCommandLine splits on whitespace, so a
+    // DEMA_HOME or checkout path containing a space would silently become two
+    // arguments and the proof would exercise a different command than it names.
+    command: [process.execPath, SUP, DEMA_HOME]
+      .map((part) => JSON.stringify(part))
+      .join(" ") + " --status",
   });
   const bridged = await adapter.status();
   if (bridged?.adapter?.mode !== "legacy-shellout" || bridged.adapter.available !== true) {
