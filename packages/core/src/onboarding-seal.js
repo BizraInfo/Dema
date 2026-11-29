@@ -212,7 +212,10 @@ export function evaluateOnboardingSeal({
   );
 
   // 7. mission_not_executed
-  const missionOk = s.missionExecuted !== true;
+  // NODE0-UNKNOWN-EXECUTION-RESIDUAL-1A: the invariant claims the exact value
+  // false. An UNKNOWN execution state (null/absent) cannot satisfy a claim
+  // about the value, so the seal refuses instead of certifying silence.
+  const missionOk = s.missionExecuted === false;
   invariants.push(
     inv(
       "mission_not_executed",
