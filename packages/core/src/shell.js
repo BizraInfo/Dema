@@ -243,8 +243,12 @@ export async function runShell({
     const refuseDraft = (reason, keepDraft = false) => {
       intentState = "REFUSED";
       output.write(`\nREFUSED · ${reason}; nothing was routed.\n`);
-      if (keepDraft && intentionDraft) showDraft("Prior confirmation refused; review this draft again.");
-      else {
+      if (keepDraft && intentionDraft) {
+        editing = false;
+        editToken = "";
+        editLines = [];
+        showDraft("Prior confirmation refused; review this draft again.");
+      } else {
         clearDraft();
         rl.setPrompt(PROMPT);
         promptIfOpen();

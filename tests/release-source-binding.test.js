@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyInstalledReleaseSource } from "../packages/installer/src/release-source-binding.js";
 
-async function fixture(t) {
+async function fixture(t, withOmission = false) {
   const root = await mkdtemp(join(tmpdir(), "dema-installed-binding-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dema = join(root, "Dema");
@@ -20,6 +20,7 @@ async function fixture(t) {
   };
   await populate(source);
   await populate(dema);
+  if (withOmission) await writeFile(join(source, "sessionlast.md"), "export-ignored fixture note\n");
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
     GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" };
@@ -33,6 +34,9 @@ async function fixture(t) {
     entrypoints: { dema: "Dema/bin/dema" },
     dema_source: { head_commit: commit, head_tree: tree, head_commit_object_base64: git("cat-file", "commit", commit).toString("base64") },
   };
+  if (withOmission) manifest.dema_source.export_omissions = [{
+    path: "sessionlast.md", mode: "100644", oid: git("rev-parse", `${tree}:sessionlast.md`).toString().trim(),
+  }];
   const publish = () => writeFile(join(root, "RELEASE_MANIFEST.json"), JSON.stringify(manifest));
   await publish();
   return { dema, commit, tree, manifest, publish };
@@ -45,6 +49,14 @@ test("Git-less release source identity is measured independently from the saved 
   });
 });
 
+test("the release owner can account for the export-ignored notes, not missing code", async (t) => {
+  const { dema, manifest, publish } = await fixture(t, true);
+  assert.equal((await verifyInstalledReleaseSource(dema)).ok, true);
+  manifest.dema_source.export_omissions[0].path = "bin/dema";
+  await publish();
+  assert.equal((await verifyInstalledReleaseSource(dema)).reason, "installed_source_unverifiable");
+});
+
 test("changed executable mode or bytes cannot inherit the manifest identity", async (t) => {
   const { dema } = await fixture(t);
   await chmod(join(dema, "bin", "dema"), 0o644);
@@ -52,6 +64,21 @@ test("changed executable mode or bytes cannot inherit the manifest identity", as
   await chmod(join(dema, "bin", "dema"), 0o755);
   await writeFile(join(dema, "bin", "dema"), "changed\n");
   assert.equal((await verifyInstalledReleaseSource(dema)).reason, "installed_source_tree_mismatch");
+});
+
+test("untracked code and symlinks cannot be hidden by a valid release manifest", async (t) => {
+  const { dema } = await fixture(t);
+  await writeFile(join(dema, "untracked.mjs"), "export {};\n");
+  assert.equal((await verifyInstalledReleaseSource(dema)).reason, "installed_source_tree_mismatch");
+  await symlink("untracked.mjs", join(dema, "link.mjs"));
+  assert.equal((await verifyInstalledReleaseSource(dema)).reason, "installed_source_unverifiable");
+  assert.equal((await verifyInstalledReleaseSource(join(dema, "bin"))).reason, "installed_layout_unrecognized");
+});
+
+test("a manifest cannot mask an unexpected copy of an export-ignored note", async (t) => {
+  const { dema } = await fixture(t, true);
+  await writeFile(join(dema, "sessionlast.md"), "export-ignored fixture note\n");
+  assert.equal((await verifyInstalledReleaseSource(dema)).reason, "installed_source_unverifiable");
 });
 
 test("a manifest without a commit proof, or one claiming a different commit, is not identity", async (t) => {

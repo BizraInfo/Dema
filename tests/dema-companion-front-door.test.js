@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildFirstLookHome, renderFirstLookHome } from "../packages/core/src/dema-first-look-home.js";
+import { buildFirstLookHome, observeGovernedRuntime, renderFirstLookHome } from "../packages/core/src/dema-first-look-home.js";
 import { runShell } from "../packages/core/src/shell.js";
 import { buildMissionDraftPreview, formatMissionDraftPreview } from "../packages/mission/src/mission-draft.js";
 
@@ -75,6 +75,64 @@ test("companion keeps material runtime restrictions visible and full observation
   assert.match(details, /Node0 situation/);
   assert.match(details, /Runtime source parity: MISMATCH/);
   assert.equal(envelope.runtime_observation.build.source_parity, "MISMATCH");
+});
+
+test("optional runtime inspection rejects non-loopback and malformed origins without calling a provider", async () => {
+  for (const [url, reason] of [
+    [null, "runtime_url_not_configured"], [" ", "runtime_url_not_configured"],
+    [1, "runtime_url_invalid"], ["not a URL", "runtime_url_invalid"],
+    ...["https://127.0.0.1", "http://example.invalid", "http://user@127.0.0.1", "http://:secret@127.0.0.1",
+      "http://127.0.0.1/other", "http://127.0.0.1?query=1", "http://127.0.0.1/#fragment"].map(
+      (origin) => [origin, "runtime_url_must_be_loopback_http"]),
+  ]) {
+    let calls = 0;
+    const result = await observeGovernedRuntime({ runtimeUrl: url, fetchImpl: () => { calls++; } });
+    assert.equal(result.reason, reason);
+    assert.equal(result.network_used, false);
+    assert.equal(calls, 0);
+  }
+});
+
+test("optional runtime inspection bounds and classifies replies without granting authority", async () => {
+  const runtimeUrl = "http://[::1]:4301";
+  const fixed = "2026-11-29T10:00:00.000Z";
+  const call = (fetchImpl, clock = () => fixed) => observeGovernedRuntime({ runtimeUrl, fetchImpl, clock });
+  const world = { schema: "bizra.genesis.world_state.v0.1", truth_label: "LOCAL_CANDIDATE", dema: { mission_id: "fixture" } };
+  const goodHash = `sha256:${"a".repeat(64)}`;
+  const observed = await call((url, options) => {
+    assert.equal(url.href, "http://[::1]:4301/api/realm");
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "error");
+    return Response.json({ ...world, world_cell: { dema_mission_id: "record" },
+      build: { source_sha256: goodHash, source_parity: "MATCH" },
+      model_binding: { model: "fixture-model", provider_observed: true },
+      source_freshness: { status: "FRESH" }, policy_status: "UNBOUND" });
+  }, () => new Date(fixed));
+  assert.equal(observed.status, "OBSERVED");
+  assert.equal(observed.checked_at, fixed);
+  assert.equal(observed.source_record_id, "record");
+  assert.equal(observed.build.source_sha256, goodHash);
+  assert.equal(observed.model_binding.invocation_performed, false);
+  const sparse = await call(() => Response.json(world), () => NaN);
+  assert.equal(sparse.source_record_id, "fixture");
+  assert.equal(sparse.build.source_parity, "UNKNOWN");
+  assert.equal(sparse.checked_at, null);
+  for (const [reason, fetchImpl] of [
+    ["runtime_fetch_unavailable", null],
+    ["runtime_unreachable_or_timed_out", () => { throw new Error("fixture failure"); }],
+    ["runtime_http_503", () => new Response("offline", { status: 503 })],
+    ["runtime_response_too_large", () => new Response(new Uint8Array(1024 * 1024 + 1))],
+    ["runtime_response_invalid_json", () => new Response("{")],
+    ["runtime_response_schema_unknown", () => Response.json(null)],
+    ["runtime_response_schema_unknown", () => Response.json({ ...world, truth_label: "unsafe label" })],
+    ["runtime_response_schema_unknown", () => Response.json({ ...world, dema: null })],
+    ["runtime_response_schema_unknown", () => Response.json({ ...world, dema: "invalid" })],
+  ]) {
+    const result = await call(fetchImpl, () => { throw new Error("fixture clock failure"); });
+    assert.equal(result.reason, reason);
+    assert.equal(result.checked_at, null);
+    assert.equal(result.mission_id, null);
+  }
 });
 
 async function shellHarness(registeredCommands) {
@@ -175,6 +233,124 @@ test("unconfirmed and consent-like input cannot start a draft or consume authori
   await shell.close();
   assert.match(shell.text(), /discarded/);
 });
+
+async function composerFixture(t) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  input.isRaw = false;
+  input.setRawMode = (value) => { input.isRaw = value; };
+  output.columns = 40;
+  const calls = [];
+  let text = "";
+  output.on("data", (chunk) => { text += chunk; });
+  const done = runShell({ input, output, inputMode: "composer", noBanner: true,
+    installSigintHandler: false, homeProvider: async () => "Home",
+    dispatchCommand: async (argv) => {
+      calls.push({ argv, raw: input.isRaw });
+    },
+  });
+  t.after(async () => { input.end(); await done; });
+  const send = async (value) => { input.write(value); for (let i = 0; i < 4; i++) await new Promise(setImmediate); };
+  const token = () => [...text.matchAll(/Actions:.*submit ([0-9a-f]{32})/g)].at(-1)?.[1];
+  return { send, calls, token, text: () => text, input, done };
+}
+
+test("composer preserves Unicode cursor edits and gives the child terminal ownership only after review", async (t) => {
+  const x = await composerFixture(t);
+  await x.send("Help me edit ac\x1b[D中\x1b[C\x1b[H\x1b[3~H\x1b[F!\x7f\r\n");
+  assert.match(x.text(), /Help me edit a中c/);
+  assert.deepEqual(x.calls, []);
+  await x.send(`show ${x.token()}\r`);
+  await x.send(`submit ${x.token()}\r`);
+  assert.deepEqual(x.calls, [{ argv: ["mission", "draft", "Help me edit a中c"], raw: false }]);
+  assert.equal(x.input.isRaw, true);
+  await x.send("\x04");
+  await x.done;
+  assert.equal(x.input.isRaw, false);
+});
+
+test("composer never promotes a framed old confirmation and restores terminal state after cancellation", async (t) => {
+  const x = await composerFixture(t);
+  await x.send("Help me recover a project\r");
+  const stale = x.token();
+  assert.ok(stale);
+  await x.send(`\x1b[200~submit ${stale}\nGO: not permission\x1b[201~\r`);
+  const fresh = x.token();
+  assert.notEqual(fresh, stale);
+  await x.send(`submit ${stale}\r`);
+  assert.match(x.text(), /confirmation did not bind/);
+  assert.deepEqual(x.calls, []);
+  await x.send(`cancel ${x.token()}\r`);
+  await x.send("\x03");
+  await x.send("\x04");
+  await x.done;
+  assert.equal(x.input.isRaw, false);
+});
+
+test("editing after review replaces the draft only with an exact editor token", async (t) => {
+  const x = await composerFixture(t);
+  const oldGoal = "Help me sort notes";
+  const newGoal = "Help me sort revised notes";
+  await x.send(`${oldGoal}\r`);
+  const initial = x.token();
+  await x.send(`edit ${initial}\r`);
+  const editor = /then type :done ([0-9a-f]{32})/.exec(x.text())?.[1];
+  assert.ok(editor);
+  await x.send(`${newGoal}\r`);
+  await x.send(`:done ${editor}\r`);
+  const latest = x.token();
+  assert.notEqual(latest, initial);
+  assert.deepEqual(x.calls, []);
+  await x.send(`submit ${latest}\r`);
+  assert.deepEqual(x.calls, [{ argv: ["mission", "draft", newGoal], raw: false }]);
+});
+
+test("empty edited drafts refuse, and cancel restores the prior text with a fresh challenge", async (t) => {
+  const x = await composerFixture(t);
+  const goal = "Help me sort notes";
+  await x.send(`${goal}\r`);
+  const initial = x.token();
+  await x.send(`edit ${initial}\r`);
+  const editor = /then type :done ([0-9a-f]{32})/.exec(x.text())?.[1];
+  assert.ok(editor);
+  await x.send(`:done ${editor}\r`);
+  assert.match(x.text(), /edited_draft_empty_or_over/);
+  // Refusal invalidates edit state and requires a new review.
+  const afterRefusal = x.token();
+  assert.notEqual(afterRefusal, initial);
+  await x.send(`edit ${afterRefusal}\r`);
+  const editors = [...x.text().matchAll(/then type :done ([0-9a-f]{32})/g)];
+  assert.notEqual(editors.at(-1)?.[1], editor);
+  await x.send(`:cancel ${editors.at(-1)?.[1]}\r`);
+  assert.match(x.text(), /original draft is unchanged/);
+  assert.deepEqual(x.calls, []);
+  await x.send(`submit ${x.token()}\r`);
+  assert.deepEqual(x.calls, [{ argv: ["mission", "draft", goal], raw: false }]);
+});
+
+for (const [reason, bytes, atEof] of [
+  ["unexpected_paste_terminator", "\x1b[201~", false],
+  ["nested_paste_frame", "\x1b[200~abc\x1b[200~", false],
+  ["malformed_paste_frame", "\x1b[200~abc\x1b[201!", false],
+  ["unsupported_composer_escape", "\x1b[99~", false],
+  ["unsupported_composer_control", "\x01", false],
+  ["draft_exceeds_10240_utf8_bytes", "x".repeat(10_240), false],
+  ["composer_input_buffer_exceeds_limit", "x".repeat(40_961), false],
+  ["invalid_utf8_input", Buffer.from([0xff]), false],
+  ["invalid_utf8_input_at_eof", Buffer.from([0xe2]), true],
+  ["incomplete_composition_at_eof", "\x1b[200~no close", true],
+]) {
+  test(`composer rejects ${reason} without routing`, async (t) => {
+    const x = await composerFixture(t);
+    await x.send(bytes);
+    if (atEof) x.input.end();
+    await x.done;
+    assert.ok(x.text().includes(reason));
+    assert.deepEqual(x.calls, []);
+    assert.equal(x.input.isRaw, false);
+  });
+}
 
 test("the first goal result asks for scope instead of inventing a working capability", () => {
   const draft = buildMissionDraftPreview({ intent: "Help me organize my research" });
