@@ -22,7 +22,20 @@ const WIDTH_DEFAULT = 78;
 const ELLIPSIS = "…";
 
 /** Action vocabulary. `retry` is deliberately absent. */
-export const RETURN_QUEST_ACTION_KINDS = Object.freeze(["inspect", "resume", "setup"]);
+export const RETURN_QUEST_ACTION_KINDS = Object.freeze([
+  "inspect",
+  "resume",
+  "setup",
+  "consent_required",
+]);
+
+// Fail-closed default: with no classifier, a stored action is NOT read-only.
+// Assuming read-only from a string is how an action that needs authority gets
+// performed without it.
+const UNCLASSIFIED = Object.freeze({
+  kind: "unknown",
+  why: "no action classifier supplied — classification is UNKNOWN",
+});
 
 function clip(text, width) {
   const s = String(text);
@@ -134,7 +147,7 @@ function holdFor(continuation, pendingConsent) {
   return null;
 }
 
-function primaryActionFor(continuation, receipt) {
+function primaryActionFor(continuation, receipt, classify) {
   if (isObject(continuation) && continuation.status === "CONTRADICTION") {
     return Object.freeze({
       id: "INSPECT_SEASON", kind: "inspect", label: "Inspect the two candidate continuations",
@@ -148,12 +161,25 @@ function primaryActionFor(continuation, receipt) {
     });
   }
   if (isObject(continuation) && continuation.status === "VERIFIED" && continuation.next_safe_action) {
+    // The stored token is DATA. Whether acting on it is read-only is a property
+    // owned by whoever owns that action, and it arrives as an injected answer.
+    const verdict = classify(continuation.next_safe_action) ?? UNCLASSIFIED;
+    const readOnly = verdict.kind === "read_only" || verdict.kind === "inspect";
     return Object.freeze({
       id: continuation.next_safe_action,
-      kind: "resume",
-      label: `Continue the canonical mission: ${continuation.next_safe_action}`,
-      requires_consent: false,
-      consent_phrase: null,
+      kind: readOnly ? "resume" : "consent_required",
+      label: readOnly
+        ? `Continue the canonical mission: ${continuation.next_safe_action}`
+        : `Prepare ${continuation.next_safe_action} (consent required)`,
+      requires_consent: !readOnly,
+      consent_phrase: readOnly
+        ? null
+        : deriveConsentPhrase({
+            action_id: continuation.next_safe_action,
+            season_id: continuation.season_id ?? "unselected",
+          }),
+      why: verdict.why ?? null,
+      classification: verdict.kind,
     });
   }
   if (receiptView(receipt).state === "UNKNOWN") {
@@ -177,7 +203,9 @@ export function buildReturnQuestScreen(ctx = {}) {
   const season = seasonView(continuation);
   const mission = missionView(continuation);
   const hold = holdFor(continuation, pending_consent);
-  const primary_action = primaryActionFor(continuation, receipt);
+  const classify =
+    typeof ctx.classify_action === "function" ? ctx.classify_action : () => UNCLASSIFIED;
+  const primary_action = primaryActionFor(continuation, receipt, classify);
 
   return Object.freeze({
     schema: RETURN_QUEST_SCREEN_SCHEMA,

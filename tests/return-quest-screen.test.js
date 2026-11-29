@@ -85,7 +85,13 @@ test("RQ-03 an unverified receipt is UNKNOWN and offers inspection, never retry"
 });
 
 test("RQ-04 exactly one primary action, and it is the admitted one", () => {
-  const m = buildReturnQuestScreen(ctxWith());
+  const m = buildReturnQuestScreen(
+    ctxWith({
+      // Contract change (receipt correspondence): the store's next action is
+      // DATA. It is read-only only when its owner says so.
+      classify_action: () => ({ kind: "read_only", why: "fixture: inspect-only" }),
+    }),
+  );
   assert.equal(m.primary_action.kind, "resume");
   assert.equal(m.primary_action.requires_consent, false);
   assert.equal(m.primary_action.consent_phrase, null);
@@ -172,7 +178,10 @@ test("RQ-10 consent is exact: a near miss is refused", () => {
 
 test("RQ-11 a pending consent is surfaced as a hold with its phrase, not as an action", () => {
   const m = buildReturnQuestScreen(
-    ctxWith({ pending_consent: [{ phrase: "GO: do the thing", scope: "bounded" }] }),
+    ctxWith({
+      pending_consent: [{ phrase: "GO: do the thing", scope: "bounded" }],
+      classify_action: () => ({ kind: "read_only", why: "fixture: inspect-only" }),
+    }),
   );
   assert.equal(m.primary_action.kind, "resume", "a hold never becomes the primary action");
   assert.equal(m.hold.code, "PENDING_CONSENT");
