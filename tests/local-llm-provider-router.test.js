@@ -8,13 +8,15 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import {
-  buildLocalLlmProviderRoute,
+  buildLocalLlmProviderRoute as buildRoute,
   LOCAL_LLM_PROVIDER_ROUTER_SCHEMA,
   DEFAULT_LOCAL_LLM_PROVIDER,
   LOCAL_LLM_PROVIDER_REGISTRY,
   PROVIDER_EXACT_ID_ALLOWLIST,
 } from "../packages/core/src/local-llm-provider-router.js";
 import { LLM_ADAPTER_MAX_PROMPT_LENGTH } from "../packages/core/src/llm-adapter.js";
+
+const buildLocalLlmProviderRoute = (input) => buildRoute({ ...input, env: {} });
 
 const MODULE_PATH = fileURLToPath(
   new URL("../packages/core/src/local-llm-provider-router.js", import.meta.url),
@@ -69,6 +71,27 @@ test("explicit --provider ollama → allowed only as optional legacy, never defa
   assert.equal(r.provider_is_default, false);
   assert.equal(r.provider_is_legacy, true);
   assert.equal(r.provider_base_url, "http://localhost:11434");
+});
+
+test("provider-specific loopback overrides remain effective without dispatch", () => {
+  const env = {
+    DEMA_LM_STUDIO_URL: "http://127.0.0.1:11234/v1",
+    DEMA_LLAMACPP_URL: "http://127.0.0.1:18080",
+    DEMA_OLLAMA_URL: "http://127.0.0.1:21434",
+  };
+  for (const [provider, endpoint] of [
+    ["lmstudio", "http://127.0.0.1:11234/v1"],
+    ["llamacpp", "http://127.0.0.1:18080/v1"],
+    ["ollama", "http://127.0.0.1:21434"],
+  ]) {
+    const route = buildRoute({ provider, model: "qwen2.5", env });
+    assert.equal(route.selected_provider, provider);
+    assert.equal(route.provider_base_url, endpoint);
+    assert.equal(route.endpoint_override_invalid, false);
+    assert.equal(route.target_is_localhost, true);
+    assert.equal(route.boundary.network_used, false);
+    assert.equal(route.boundary.model_invocation_performed, false);
+  }
 });
 
 test("unknown provider → FAIL CLOSED, and NO silent fallback to the default", () => {

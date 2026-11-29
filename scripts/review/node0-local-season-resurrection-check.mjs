@@ -27,7 +27,6 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const JSON_MODE = process.argv.includes("--json");
 const FORCE_FAIL = (process.argv.find((a) => a.startsWith("--force-fail=")) ?? "").split("=")[1] ?? "";
 const KEEP = process.argv.includes("--keep");
 
@@ -35,6 +34,47 @@ const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const CLI = join(REPO, "apps/cli/src/index.js");
 const CONSENT = "RUN NODE0 HEALTH SNAPSHOT";
 const SEASON = "node0-local-season-resurrection-1b";
+const BOUNDED_TEXT_LIMIT = 4096;
+
+export class ResurrectionDiagnosticError extends Error {
+  constructor({
+    step,
+    failure_kind,
+    detail,
+    exit_status = null,
+    signal = null,
+    stdout = "",
+    stderr = "",
+    spawn_error = null,
+  }) {
+    super(`${step} (${failure_kind}): ${detail}`);
+    this.name = "ResurrectionDiagnosticError";
+    this.step = step;
+    this.failure_kind = failure_kind;
+    this.exit_status = exit_status;
+    this.signal = signal;
+    this.stdout = stdout.slice(0, BOUNDED_TEXT_LIMIT);
+    this.stderr = stderr.slice(0, BOUNDED_TEXT_LIMIT);
+    this.stdout_bytes = Buffer.byteLength(stdout, "utf8");
+    this.stderr_bytes = Buffer.byteLength(stderr, "utf8");
+    this.spawn_error = spawn_error;
+  }
+
+  toJSON() {
+    return {
+      step: this.step,
+      failure_kind: this.failure_kind,
+      message: this.message,
+      exit_status: this.exit_status,
+      signal: this.signal,
+      stdout: this.stdout,
+      stderr: this.stderr,
+      stdout_bytes: this.stdout_bytes,
+      stderr_bytes: this.stderr_bytes,
+      spawn_error: this.spawn_error,
+    };
+  }
+}
 
 /**
  * One check per thing examined, so a green report says WHAT it verified.
@@ -43,11 +83,12 @@ const SEASON = "node0-local-season-resurrection-1b";
  * a clean pass.
  */
 class GateReport {
-  constructor() {
+  constructor(forceFail = FORCE_FAIL) {
     this.checks = [];
+    this.forceFail = forceFail;
   }
   check(item, ok, note = "") {
-    this.checks.push({ item, ok: ok && FORCE_FAIL !== item, note });
+    this.checks.push({ item, ok: ok && this.forceFail !== item, note });
     return this;
   }
   get violations() {
@@ -58,60 +99,137 @@ class GateReport {
   }
 }
 
-function cli(args, home, { allowFail = false } = {}) {
-  const result = spawnSync("node", [CLI, ...args], {
-    env: { ...process.env, DEMA_HOME: home },
+export function execJsonStep(
+  step,
+  exe,
+  args,
+  env,
+  { allowFail = false, spawnImpl = spawnSync } = {},
+) {
+  const result = spawnImpl(exe, args, {
+    env,
     encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
   });
-  if (!allowFail && result.status !== 0 && !result.stdout) {
-    throw new Error(`cli ${args.join(" ")} failed: ${result.stderr?.slice(0, 400)}`);
+  const stdout = result.stdout ?? "";
+  const stderr = result.stderr ?? "";
+  const base = {
+    step,
+    exit_status: result.status ?? null,
+    signal: result.signal ?? null,
+    stdout,
+    stderr,
+    spawn_error: result.error ? String(result.error.message) : null,
+  };
+  if (result.error) {
+    throw new ResurrectionDiagnosticError({
+      ...base,
+      failure_kind: "child_spawn_error",
+      detail: base.spawn_error,
+    });
   }
-  return { code: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  if (result.signal) {
+    throw new ResurrectionDiagnosticError({
+      ...base,
+      failure_kind: "child_signaled",
+      detail: `terminated by signal ${result.signal}`,
+    });
+  }
+  if (!allowFail && result.status !== 0) {
+    throw new ResurrectionDiagnosticError({
+      ...base,
+      failure_kind: "child_nonzero_exit",
+      detail: `exited with status ${result.status}`,
+    });
+  }
+  if (stdout.trim().length === 0) {
+    throw new ResurrectionDiagnosticError({
+      ...base,
+      failure_kind: "child_empty_stdout",
+      detail: "stdout was empty",
+    });
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (err) {
+    throw new ResurrectionDiagnosticError({
+      ...base,
+      failure_kind: "child_malformed_stdout",
+      detail: err.message,
+    });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new ResurrectionDiagnosticError({
+      ...base,
+      failure_kind: "child_malformed_stdout",
+      detail: "JSON output must be an object",
+    });
+  }
+  return {
+    parsed,
+    pid: result.pid ?? null,
+    code: result.status,
+    signal: null,
+    stdout,
+    stderr,
+  };
 }
 
-const parse = (s) => JSON.parse(s);
 const sha256File = (p) => "sha256:" + createHash("sha256").update(readFileSync(p)).digest("hex");
 const healthReceipts = (home) => {
   const dir = join(home, "receipts");
   return existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith("mission-health-")) : [];
 };
 
-function saveState(home, state, path) {
-  writeFileSync(path, JSON.stringify(state, null, 2));
-  return parse(cli(["season", "save", "--from", path, "--dema-home", home, "--json"], home).stdout);
-}
-
-function headSequence(home) {
-  const r = cli(["season", "status", "--season", SEASON, "--dema-home", home, "--json"], home, {
-    allowFail: true,
-  });
-  try {
-    return parse(r.stdout).state_sequence ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The ONLY writer of sequence 3. Takes the gate report, not a boolean, so the
- * caller cannot promote by passing `true`. Refuses on any failed check and on
- * an empty report.
- */
-function promoteIfProven(home, state, path, report) {
-  if (!report.passed) {
-    return { promoted: false, reason: "gate_not_passed", violations: report.violations };
-  }
-  const saved = saveState(home, state, path);
-  return { promoted: saved.ok === true, reason: saved.ok ? "gate_passed" : saved.reason, saved };
-}
-
-export function runResurrectionProof({ root } = {}) {
+export function runResurrectionProof({
+  root,
+  forceFail = FORCE_FAIL,
+  nodeExec = process.execPath,
+  cliScript = CLI,
+  spawnImpl = spawnSync,
+} = {}) {
   const proofRoot = root ?? mkdtempSync(join(tmpdir(), "sssf-resurrection-"));
   const home = join(proofRoot, "dema-home");
   const evidence = join(proofRoot, "evidence");
   for (const d of [home, evidence]) execFileSync("mkdir", ["-p", d]);
 
-  const out = { proof_root: proofRoot, dema_home: home, steps: {}, forced_fail: FORCE_FAIL || null };
+  const cliJson = (step, args, targetHome, opts = {}) =>
+    execJsonStep(
+      step,
+      nodeExec,
+      [cliScript, ...args],
+      { ...process.env, DEMA_HOME: targetHome },
+      { ...opts, spawnImpl },
+    );
+
+  const saveState = (step, targetHome, state, path) => {
+    writeFileSync(path, JSON.stringify(state, null, 2));
+    return cliJson(step, ["season", "save", "--from", path, "--dema-home", targetHome, "--json"], targetHome).parsed;
+  };
+
+  const headSequence = (targetHome) =>
+    cliJson(
+      "head_sequence",
+      ["season", "status", "--season", SEASON, "--dema-home", targetHome, "--json"],
+      targetHome,
+      { allowFail: true },
+    ).parsed.state_sequence ?? null;
+
+  /**
+   * The ONLY writer of sequence 3. Takes the gate report, not a boolean, so the
+   * caller cannot promote by passing `true`. Refuses on any failed check and on
+   * an empty report.
+   */
+  const promoteIfProven = (targetHome, state, path, report) => {
+    if (!report.passed) {
+      return { promoted: false, reason: "gate_not_passed", violations: report.violations };
+    }
+    const saved = saveState("sequence_3_save", targetHome, state, path);
+    return { promoted: saved.ok === true, reason: saved.ok ? "gate_passed" : saved.reason, saved };
+  };
+
+  const out = { proof_root: proofRoot, dema_home: home, steps: {}, forced_fail: forceFail || null };
   const repoCommit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO, encoding: "utf8" }).trim();
   const repoTree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: REPO, encoding: "utf8" }).trim();
 
@@ -128,7 +246,7 @@ export function runResurrectionProof({ root } = {}) {
   };
 
   // ── sequence 1: consent PENDING, never granted ─────────────────────────────
-  const seq1 = saveState(home, {
+  const seq1 = saveState("sequence_1_save", home, {
     ...base,
     mission_phase: "READY_FOR_LOCAL_HEALTH_MISSION",
     next_safe_action: "RUN_LOCAL_HEALTH_SNAPSHOT",
@@ -138,8 +256,20 @@ export function runResurrectionProof({ root } = {}) {
   out.steps.sequence_1 = { ok: seq1.ok, state_hash: seq1.state_hash, receipt_hash: seq1.receipt_hash };
 
   // ── the REAL CLI health command ────────────────────────────────────────────
-  const run = parse(cli(["mission", "run", "health", "--consent", CONSENT, "--json"], home).stdout);
+  const healthStep = cliJson("health_cli", ["mission", "run", "health", "--consent", CONSENT, "--json"], home);
+  const run = healthStep.parsed;
   const receiptPath = run.path;
+  if (typeof receiptPath !== "string" || receiptPath.length === 0 || !existsSync(receiptPath)) {
+    throw new ResurrectionDiagnosticError({
+      step: "health_cli",
+      failure_kind: "incomplete_execution",
+      detail: "health CLI did not materialize receipt file on disk",
+      exit_status: healthStep.code,
+      signal: healthStep.signal,
+      stdout: healthStep.stdout,
+      stderr: healthStep.stderr,
+    });
+  }
   const receiptHash = sha256File(receiptPath);
   out.steps.health_cli = {
     saved: run.saved,
@@ -152,7 +282,7 @@ export function runResurrectionProof({ root } = {}) {
   };
 
   // ── sequence 2 ─────────────────────────────────────────────────────────────
-  const seq2 = saveState(home, {
+  const seq2 = saveState("sequence_2_save", home, {
     ...base,
     mission_phase: "LOCAL_HEALTH_RECEIPT_SAVED_AWAITING_PROCESS_RESTART",
     completed_steps: [...base.completed_steps, "health mission executed through the CLI under exact consent"],
@@ -165,19 +295,37 @@ export function runResurrectionProof({ root } = {}) {
 
   // ── PROCESS DEATH: resume runs in a scrubbed child, inheriting nothing ──────
   const before = healthReceipts(home).length;
-  const child = spawnSync(
+  const resumeStep = execJsonStep(
+    "season_resume",
     "/usr/bin/env",
-    ["-i", `PATH=${process.env.PATH}`, `HOME=${proofRoot}`, `DEMA_HOME=${home}`,
-     "node", CLI, "season", "resume", "--season", SEASON,
-     "--repo-commit", repoCommit, "--repo-tree", repoTree, "--dema-home", home, "--json"],
-    { encoding: "utf8" },
+    [
+      "-i",
+      `PATH=${process.env.PATH ?? ""}`,
+      `HOME=${proofRoot}`,
+      `DEMA_HOME=${home}`,
+      nodeExec,
+      cliScript,
+      "season",
+      "resume",
+      "--season",
+      SEASON,
+      "--repo-commit",
+      repoCommit,
+      "--repo-tree",
+      repoTree,
+      "--dema-home",
+      home,
+      "--json",
+    ],
+    {},
+    { spawnImpl },
   );
-  const resumed = parse(child.stdout);
+  const resumed = resumeStep.parsed;
   const after = healthReceipts(home).length;
   const cont = resumed.continuation ?? {};
   out.steps.resume = {
-    child_pid_reaped: child.pid,
-    exit_code: child.status,
+    child_pid_reaped: resumeStep.pid,
+    exit_code: resumeStep.code,
     executed: resumed.executed,
     mutated: resumed.mutated,
     consent_granted: resumed.consent_granted,
@@ -187,7 +335,7 @@ export function runResurrectionProof({ root } = {}) {
   };
 
   // ── THE GATE. Everything below is verified BEFORE anything is promoted. ─────
-  const report = new GateReport();
+  const report = new GateReport(forceFail);
   report.check("health_cli_reached_branch", out.steps.health_cli.reached_health_branch === true,
     "`run health` must not fall through to the generic file branch");
   report.check("health_receipt_saved", run.saved === true && run.reason === "consent_verified", run.reason);
@@ -210,7 +358,7 @@ export function runResurrectionProof({ root } = {}) {
   report.check("single_health_receipt", before === 1 && after === 1, `${before} before, ${after} after`);
   const matches = healthReceipts(home).filter((f) => sha256File(join(home, "receipts", f)) === cont.last_receipt_hash);
   report.check("receipt_located_by_resumed_hash", matches.length === 1, `${matches.length} file(s) matched`);
-  const reverify = parse(cli(["mission", "verify", receiptPath, "--json"], home, { allowFail: true }).stdout);
+  const reverify = cliJson("receipt_reverify", ["mission", "verify", receiptPath, "--json"], home, { allowFail: true }).parsed;
   report.check("receipt_verified_after_restart", reverify.verdict === "VERIFIED",
     `${reverify.checks_passing}/${reverify.checks_total}`);
 
@@ -234,26 +382,62 @@ export function runResurrectionProof({ root } = {}) {
   out.steps.sequence_3 = promotion;
   out.head_sequence = headSequence(home);
   out.ok = report.passed && promotion.promoted === true && out.head_sequence === 3;
+  out.outcome_kind = out.ok ? "verified_pass" : "typed_gate_refusal";
   out.blocked_by = report.violations;
+  out.diagnostic = null;
 
   writeFileSync(join(evidence, "resurrection-proof.json"), JSON.stringify(out, null, 2));
   if (!KEEP && !root) rmSync(proofRoot, { recursive: true, force: true });
   return out;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const result = runResurrectionProof({ root: (process.argv.find((a) => a.startsWith("--root=")) ?? "").split("=")[1] });
-  if (JSON_MODE) {
-    console.log(JSON.stringify(result, null, 2));
-  } else {
-    console.log("DEMA - NODE0-RESURRECTION-CORRECTION-1B");
-    console.log(`  proof root: ${result.proof_root}`);
-    for (const c of result.gate.checks) console.log(`  ${c.ok ? "PASS" : "FAIL"}  ${c.item} — ${c.note}`);
-    console.log(`  health verdict (as measured): ${result.steps.health_cli.health_mission_verdict}`);
-    console.log(`  sequence 3 promoted: ${result.steps.sequence_3.promoted} (${result.steps.sequence_3.reason})`);
-    console.log(`  HEAD sequence: ${result.head_sequence}`);
-    console.log(`  result: ${result.ok ? "PASS" : "FAIL"}`);
-    for (const v of result.blocked_by) console.log(`    ${v}`);
+export function executeCliEntrypoint({ argv = process.argv, runner = runResurrectionProof } = {}) {
+  const jsonMode = argv.includes("--json");
+  const rootArg = (argv.find((a) => a.startsWith("--root=")) ?? "").split("=")[1] || undefined;
+  try {
+    const result = runner({ root: rootArg });
+    const lines = [];
+    if (jsonMode) {
+      lines.push(JSON.stringify(result, null, 2));
+    } else {
+      lines.push("DEMA - NODE0-RESURRECTION-CORRECTION-1B");
+      lines.push(`  proof root: ${result.proof_root}`);
+      for (const c of result.gate.checks) lines.push(`  ${c.ok ? "PASS" : "FAIL"}  ${c.item} — ${c.note}`);
+      lines.push(`  health verdict (as measured): ${result.steps.health_cli.health_mission_verdict}`);
+      lines.push(`  sequence 3 promoted: ${result.steps.sequence_3.promoted} (${result.steps.sequence_3.reason})`);
+      lines.push(`  HEAD sequence: ${result.head_sequence}`);
+      lines.push(`  result: ${result.ok ? "PASS" : "FAIL"}`);
+      for (const v of result.blocked_by) lines.push(`    ${v}`);
+    }
+    return { exitCode: result.ok ? 0 : 1, stdout: `${lines.join("\n")}\n`, stderr: "" };
+  } catch (err) {
+    const diag = err instanceof ResurrectionDiagnosticError
+      ? err.toJSON()
+      : new ResurrectionDiagnosticError({
+          step: "driver",
+          failure_kind: "incomplete_execution",
+          detail: String(err?.message ?? err),
+          stderr: String(err?.stack ?? err),
+        }).toJSON();
+    const envelope = {
+      proof_root: rootArg ?? null,
+      ok: false,
+      outcome_kind: diag.failure_kind,
+      gate: null,
+      steps: {},
+      head_sequence: null,
+      blocked_by: [`${diag.step}:${diag.failure_kind}`],
+      diagnostic: diag,
+    };
+    const stderr = `[RESURRECTION_DRIVER_ERROR] step=${diag.step} kind=${diag.failure_kind} status=${diag.exit_status} signal=${diag.signal} message=${diag.message}\n${diag.stderr ? `${diag.stderr}\n` : ""}`;
+    const stdout = jsonMode ? `${JSON.stringify(envelope, null, 2)}\n` : "";
+    return { exitCode: 2, stdout, stderr };
   }
-  if (!result.ok) process.exit(1);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const io = executeCliEntrypoint();
+  if (io.stdout) process.stdout.write(io.stdout);
+  if (io.stderr) process.stderr.write(io.stderr);
+  if (io.exitCode !== 0) process.exit(io.exitCode);
 }

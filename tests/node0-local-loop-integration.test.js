@@ -80,14 +80,15 @@ describe("NODE0-LOCAL-LOOP-INTEGRATION-1A — one node, really functioning", () 
     missionResult = result;
   });
 
-  it("adapter shows mission executed, chain length=1", async () => {
+  it("adapter projects the exact mission receipt without inferring execution from chain status", async () => {
     const state = await fetchGatewayState(baseUrl, { timeoutMs: 5000 });
     const status = composeNode0StatusFromGateway(state);
 
     assert.equal(status.chain.length, 1);
-    assert.equal(status.missionExecuted, true);
-    assert.ok(status.chain.head !== null);
+    assert.equal(status.chain.head, missionResult.receipt_hash);
     assert.ok(status.chain.latestTimestamp !== null);
+    assert.equal(status.missionExecuted, null);
+    assert.ok(status.unknown.includes("mission_execution_state_not_exposed_by_gateway"));
     assert.equal(status.truth_label, "MEASURED_PARTIAL");
   });
 
@@ -101,11 +102,13 @@ describe("NODE0-LOCAL-LOOP-INTEGRATION-1A — one node, really functioning", () 
 
     const chain = await fetch(`${baseUrl}/chain`).then((r) => r.json());
     assert.equal(chain.length, 1, "chain survived restart");
-    assert.ok(chain.head !== null);
+    assert.equal(chain.head, missionResult.receipt_hash);
 
     const state = await fetchGatewayState(baseUrl, { timeoutMs: 5000 });
     const status = composeNode0StatusFromGateway(state);
     assert.equal(status.chain.length, 1);
+    assert.equal(status.chain.head, missionResult.receipt_hash);
+    assert.equal(status.missionExecuted, null);
     assert.equal(status.gateway.reachable, true);
   });
 

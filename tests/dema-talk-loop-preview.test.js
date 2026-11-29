@@ -4,7 +4,7 @@
 // model call (preview only): it shows the provider, model, the exact provider+
 // model consent phrase, and the boundary, so the operator can decide. The live
 // invocation is DEMA-TALK-LOOP-1B under its own GO.
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,18 @@ import { LLM_ADAPTER_MAX_PROMPT_LENGTH } from "../packages/core/src/llm-adapter.
 const MODULE_PATH = fileURLToPath(
   new URL("../packages/core/src/dema-talk-loop-preview.js", import.meta.url),
 );
+
+// These assertions describe the registry defaults, not the operator's endpoints.
+beforeEach((t) => {
+  for (const key of ["DEMA_LM_STUDIO_URL", "DEMA_LLAMACPP_URL", "DEMA_OLLAMA_URL"]) {
+    const previous = process.env[key];
+    delete process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+});
 
 // The CANONICAL effect keys that must be false — a talk PREVIEW invokes nothing.
 // (Canonical vocabulary, not a coined parallel set — matches the 1B result.)
