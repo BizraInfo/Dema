@@ -104,13 +104,59 @@ export function verifyCapabilityCorrespondence({
       continue;
     }
 
-    // An alias row inherits the reachability of its target, but must still name
-    // a real target that itself declares the class.
+    // An alias row inherits the authority surface of its target, but the chain
+    // must terminate at a CONCRETE entry that names owner and evidence. Greptile
+    // and Codex both found the first version of this: it `continue`d on any
+    // alias, so a self-alias (`alias_of` === the row itself) or a pair of
+    // mutually-aliasing rows verified with no owner and no evidence test.
     if (entry.alias_of !== undefined) {
       if (!isNonEmptyString(entry.alias_of)) {
         push("alias_target_invalid", command, cls);
-      } else if (!declaredKeys.has(`${entry.alias_of}\u0000${cls}`)) {
-        push("alias_target_missing", command, cls, entry.alias_of);
+        continue;
+      }
+      const chain = new Set([command]);
+      let cursor = entry.alias_of;
+      let terminal = null;
+      let failure = null;
+      // Bounded walk. Cycle detection above is the correctness guard; this cap is
+      // the liveness guard. Without it, a defect in the cycle check turns a bad
+      // ledger into an infinite loop — measured while mutating this very gate,
+      // where two mutually-aliasing rows hung the test run instead of failing it.
+      const MAX_ALIAS_HOPS = ledgerEntries.length + 1;
+      for (let hop = 0; hop < MAX_ALIAS_HOPS; hop += 1) {
+        if (chain.has(cursor)) {
+          failure = { code: "alias_cycle", detail: [...chain, cursor].join(" -> ") };
+          break;
+        }
+        chain.add(cursor);
+        const next = index.get(`${cursor}\u0000${cls}`);
+        if (!next) {
+          failure = { code: "alias_target_missing", detail: cursor };
+          break;
+        }
+        if (next.alias_of === undefined) {
+          terminal = next;
+          break;
+        }
+        cursor = next.alias_of;
+        if (hop + 1 >= MAX_ALIAS_HOPS) {
+          failure = { code: "alias_chain_too_long", detail: `${MAX_ALIAS_HOPS} hops` };
+        }
+      }
+      if (failure) {
+        push(failure.code, command, cls, failure.detail);
+        continue;
+      }
+      // The terminal entry carries the obligation.
+      if (!isNonEmptyString(terminal.owner)) {
+        push("alias_terminal_unowned", command, cls, terminal.command);
+      } else if (!fileExists(terminal.owner)) {
+        push("alias_owner_file_absent", command, cls, terminal.owner);
+      }
+      if (!isNonEmptyString(terminal.evidence_test)) {
+        push("alias_terminal_unowned", command, cls, terminal.command);
+      } else if (!fileExists(terminal.evidence_test)) {
+        push("alias_evidence_file_absent", command, cls, terminal.evidence_test);
       }
       continue;
     }

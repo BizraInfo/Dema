@@ -1,7 +1,12 @@
 {
   "schema": "bizra.dema.capability_correspondence.v1",
-  "why": "Every exotic capability a CLI consent-matrix row declares must name the file that owns the capability and the test that exercises it. This ledger is that naming. It exists because the `mission` row once declared `network` + `external_runtime` for a command whose module contained no runtime URL, no fetch and no http import, and the parity test that was supposed to catch it derived its expectation from the matrix itself.",
-  "guarded_classes": ["network", "external_runtime", "key_wallet", "activation"],
+  "why": "Every exotic capability a CLI consent-matrix row declares must name the file that owns the capability and the test that exercises it. This ledger is that naming. It exists because the `mission` row once declared `network` + `external_runtime` for a command whose module contained no runtime URL, no fetch and no http import, and the parity test that was supposed to catch it derived its expectation from the matrix itself. CLAIMS-TO-CODE-CORRESPONDENCE-1A, PR #524 review: the `dashboard` row was corrected from `network` to `local_write` because apps/cli/src/commands/dashboard.js makes no transport call — it writes a temporary HTML file and spawns the OS opener. Its entry was removed rather than pointed at tests/doctor-dashboard-cli.test.js, which exercises `doctor` and never `cmd_dashboard`.",
+  "guarded_classes": [
+    "network",
+    "external_runtime",
+    "key_wallet",
+    "activation"
+  ],
   "entries": [
     {
       "command": "node0",
@@ -70,12 +75,6 @@
       "class": "network",
       "owner": "apps/cli/src/commands/ask.js",
       "evidence_test": "tests/dema-ask-h3h4.test.js"
-    },
-    {
-      "command": "dashboard",
-      "class": "network",
-      "owner": "apps/cli/src/commands/dashboard.js",
-      "evidence_test": "tests/doctor-dashboard-cli.test.js"
     },
     {
       "command": "uninstall",
