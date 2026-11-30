@@ -361,9 +361,9 @@ export const CLI_CONSENT_MATRIX_ENTRIES = Object.freeze([
   preview("agent-loop", "tests/agent-dual-loop-preview.test.js"),
   row(
     "task",
-    ["read_only", "preview_only", "external_runtime"],
+    ["read_only", "preview_only"],
     "subcommand_gated",
-    "list preview; run dispatches bounded registered tasks only with consent; ADR-042 operator bridge class",
+    "list preview; run dispatches bounded registered tasks only with consent",
     ["tests/bounded-task-runner.test.js"],
   ),
   preview("sovereign", "tests/active-kernel-cli.test.js"),
