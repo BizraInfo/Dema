@@ -25,8 +25,8 @@ export { SCHEMA as HEALTH_MISSION_RECEIPT_SCHEMA };
 // Only an operator-configured bridge is consulted. Configuration is not
 // dispatch, and an attempted request is not usable Node0 status.
 async function resolveNode0Status() {
-  const unbridged = (networkAttempted = false) => ({
-    status: defaultStatus(), bridged: false, networkAttempted, toolObserved: networkAttempted,
+  const unbridged = (networkAttempted = false, toolObserved = networkAttempted) => ({
+    status: defaultStatus(), bridged: false, networkAttempted, toolObserved,
   });
   const configured = Boolean(
     process.env.DEMA_NODE0_ADAPTER ||
@@ -45,8 +45,13 @@ async function resolveNode0Status() {
       return { status, bridged: true, networkAttempted: false, toolObserved: true };
     }
     return unbridged();
-  } catch {
-    return unbridged();
+  } catch (error) {
+    // NODE0-SPAWN-EVIDENCE-1A — a shellout that STARTED and failed was
+    // still executed; only a pre-spawn refusal (not configured, binary missing)
+    // leaves nothing to record. The adapter reports the child's own spawn
+    // observation (never an errno category), so the
+    // receipt keeps the attempt while the verdict stays red.
+    return unbridged(false, error?.shellout_started === true);
   }
 }
 

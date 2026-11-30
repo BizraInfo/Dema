@@ -635,3 +635,50 @@ setInterval(() => {}, 10000);
     "grandchild process must be reaped with ESRCH",
   );
 });
+
+// NODE0-RESURRECTION-EVIDENCE-1A — closing CodeRabbit findings 2 and 3.
+//
+// A health mission legitimately exits 1 when the RECEIPT it just wrote does not
+// verify, while still emitting a complete JSON payload and leaving the receipt
+// on disk. The driver used to treat any nonzero exit as a launch failure, so a
+// real, inspectable violation was reported as "the command broke".
+//
+// Admission is narrow on purpose: exit 1 is read only when the payload names a
+// SAVED receipt whose verification COMPLETED and is not VERIFIED. Everything
+// else stays a child diagnostic.
+test("admitsHealthExitOne admits only a saved receipt with completed non-VERIFIED verification", async () => {
+  const { admitsHealthExitOne } = await import("../scripts/review/node0-local-season-resurrection-check.mjs");
+  const failed = {
+    saved: true,
+    path: "/home/x/receipts/mission-health-1.json",
+    receipt_verification: { verdict: "FAILED", checks_total: 8, checks_passing: 7, checks_failing: 1 },
+    health_mission_verdict: "FAIL",
+  };
+  assert.equal(admitsHealthExitOne(failed), true);
+
+  // Refusals: nothing saved, no path, verification absent or incomplete.
+  assert.equal(admitsHealthExitOne({ ...failed, saved: false }), false);
+  assert.equal(admitsHealthExitOne({ ...failed, path: "" }), false);
+  assert.equal(admitsHealthExitOne({ ...failed, receipt_verification: null }), false);
+  assert.equal(admitsHealthExitOne({ ...failed, receipt_verification: { verdict: "FAILED" } }), false);
+  assert.equal(admitsHealthExitOne({ ...failed, receipt_verification: { verdict: "FAILED", checks_total: 0, checks_passing: 0, checks_failing: 0 } }), false);
+  // A VERIFIED receipt is not an exit-1 reason at all.
+  assert.equal(admitsHealthExitOne({ ...failed, receipt_verification: { verdict: "VERIFIED", checks_total: 8, checks_passing: 8, checks_failing: 0 } }), false);
+  assert.equal(admitsHealthExitOne(null), false);
+});
+
+// CodeRabbit finding on the admission call site: the payload test alone would
+// let exit 2 through if the payload looked admissible, so the driver could save
+// sequence 2 before reporting a gate refusal. Admission is (status, payload).
+test("health exit admission is restricted to status 0 or an admissible status 1", async () => {
+  const { admitsHealthExit } = await import("../scripts/review/node0-local-season-resurrection-check.mjs");
+  const admissible = {
+    saved: true,
+    path: "/x/receipts/r.json",
+    receipt_verification: { verdict: "FAILED", checks_total: 8, checks_passing: 7, checks_failing: 1 },
+  };
+  assert.equal(admitsHealthExit({ code: 0, payload: { saved: true } }), true);
+  assert.equal(admitsHealthExit({ code: 1, payload: admissible }), true);
+  assert.equal(admitsHealthExit({ code: 2, payload: admissible }), false, "only status 1 may be admitted");
+  assert.equal(admitsHealthExit({ code: 1, payload: { saved: false } }), false);
+});

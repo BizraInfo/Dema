@@ -52,6 +52,23 @@ describe("health snapshot bridge observations", () => {
       DEMA_NODE0_ADAPTER: "legacy-shellout",
       DEMA_NODE0_STATUS_COMMAND: `${JSON.stringify(process.execPath)} -e 'console.log(JSON.stringify({mission_executed:false}))'`,
     }, expected: [0, false, true, true, true] },
+    // NODE0-TOOL-OBSERVED-TRUTH-1A — a configured tool that STARTED is an
+    // execution even when it fails. The receipt must not lose the attempt:
+    // that is the same defect class as inferring a mission from a receipt count,
+    // one layer down.
+    { name: "shellout started and exited nonzero", env: {
+      DEMA_NODE0_ADAPTER: "legacy-shellout",
+      DEMA_NODE0_STATUS_COMMAND: `${JSON.stringify(process.execPath)} -e 'process.exit(3)'`,
+    }, expected: [0, false, false, true, false] },
+    { name: "shellout started and printed non-JSON", env: {
+      DEMA_NODE0_ADAPTER: "legacy-shellout",
+      DEMA_NODE0_STATUS_COMMAND: `${JSON.stringify(process.execPath)} -e 'console.log("not-json")'`,
+    }, expected: [0, false, false, true, false] },
+    // CONTROL — a missing binary never ran, so nothing was executed.
+    { name: "shellout binary missing (nothing ran)", env: {
+      DEMA_NODE0_ADAPTER: "legacy-shellout",
+      DEMA_NODE0_STATUS_COMMAND: "/nonexistent-node0-status-fixture",
+    }, expected: [0, false, false, false, false] },
   ];
 
   for (const { name, env, reject, domain, expected } of cases) {
@@ -425,5 +442,66 @@ describe("HEALTH_MISSION_CONSENT_PHRASE", () => {
 
   it("is different from witness consent", () => {
     assert.notEqual(HEALTH_MISSION_CONSENT_PHRASE, WITNESS_CONSENT_PHRASE);
+  });
+});
+
+// NODE0-SPAWN-EVIDENCE-1A — "did it run?" is an observation, not an errno guess.
+// The previous revision excluded only ENOENT, so a permission-denied start
+// (EACCES: no PID, no spawn) was recorded as an execution. Verified on this
+// machine before the fix: {code:"EACCES", pid:null, syscall:"spawn …"}.
+describe("spawn evidence, not errno categories", () => {
+  async function withEnv(env, fn, t) {
+    const { restore } = await freshHome();
+    t.after(restore);
+    Object.assign(process.env, env);
+    t.mock.method(globalThis, "fetch", async () => {
+      throw new Error("shellout cases must never fetch");
+    });
+    return fn(await buildHealthSnapshot({ now: FIXED_NOW }));
+  }
+
+  it("a permission-denied executable never started: tool_executed stays false", async (t) => {
+    const { mkdtemp, writeFile, chmod } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = await mkdtemp(join(tmpdir(), "dema-eacces-"));
+    const file = join(dir, "not-executable.js");
+    await writeFile(file, "#!/usr/bin/env node\nconsole.log('{}')\n");
+    await chmod(file, 0o644);
+    t.after(() => import("node:fs/promises").then((fs) => fs.rm(dir, { recursive: true, force: true })));
+
+    // CodeRabbit (health-snapshot.test.js:474): an UNQUOTED path makes this test
+    // pass for the wrong reason whenever the temp dir contains a space — the
+    // command splits, the binary is missing, and ENOENT also yields
+    // tool_executed: false. Quote it and prove WHICH refusal was exercised.
+    await withEnv(
+      { DEMA_NODE0_ADAPTER: "legacy-shellout", DEMA_NODE0_STATUS_COMMAND: JSON.stringify(file) },
+      ({ attests }) => {
+        assert.equal(attests.boundary.tool_executed, false, "EACCES is a start failure, not an execution");
+        assert.equal(attests.results.doctor.bridged, false);
+        assert.equal(attests.boundary.node_connection_performed, false);
+      },
+      t,
+    );
+
+    // And prove the class directly: a quoted, non-executable path must be
+    // reported as NOT RUNNABLE, not as "missing".
+    const { createNode0Adapter } = await import("../packages/node-adapter/src/node0-adapter.js");
+    const adapter = createNode0Adapter({ adapterMode: "legacy-shellout", command: JSON.stringify(file) });
+    const status = await adapter.status();
+    assert.equal(status.adapter.reason, "legacy_status_command_not_runnable");
+    assert.equal(status.adapter.available, false);
+  });
+
+  it("a child terminated by signal DID start: tool_executed is true", async (t) => {
+    const cmd = `${JSON.stringify(process.execPath)} -e 'process.kill(process.pid, "SIGTERM")'`;
+    await withEnv(
+      { DEMA_NODE0_ADAPTER: "legacy-shellout", DEMA_NODE0_STATUS_COMMAND: cmd },
+      ({ attests }) => {
+        assert.equal(attests.boundary.tool_executed, true, "a signalled child ran and then died");
+        assert.equal(attests.results.doctor.bridged, false);
+      },
+      t,
+    );
   });
 });

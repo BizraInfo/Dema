@@ -22,7 +22,7 @@ The shellout backend is unchanged. Existing tests that exercise it pass without 
 | Endpoint              | Purpose                        | Composed into                                                                       |
 | --------------------- | ------------------------------ | ----------------------------------------------------------------------------------- |
 | `GET /health`         | Domain identity + reachability | `gateway.{reachable, domain, health}`                                               |
-| `GET /chain`          | Receipt chain head + length    | `chain.{head, length, latestTimestamp}`, `proof.latestChainHash`, `missionExecuted` |
+| `GET /chain`          | Receipt chain head + length    | `chain.{head, length, latestTimestamp}`, `proof.latestChainHash` (never `missionExecuted` — see honesty rule 8) |
 | `GET /poi/summary`    | POI ledger summary             | `poi.{totalEntries, totalImpact, avgImpact}`                                        |
 | `GET /resources/list` | Registered resources           | `resources.count`                                                                   |
 | `GET /principal/status` | Chain-sealed principal observation | validated `principal` projection only                                              |
@@ -46,11 +46,11 @@ Example output against a healthy, empty-chain gateway:
   "consoleReady": true,
   "activationGate": "EXPLICIT_GO_REQUIRED",
   "daemonStatus": "n/a-via-gateway",
-  "missionExecuted": false,
+  "missionExecuted": null,
   "runtimePulse": { "fired": false },
   "findings": [
     "Gateway principal identity is not verified (ABSENT).",
-    "Gateway live, first mission/receipt has not been issued."
+    "Gateway receipt chain is empty."
   ],
   "model": {
     "connected": false,
@@ -90,6 +90,7 @@ Example output against a healthy, empty-chain gateway:
     "lm_studio_status_not_exposed_by_gateway",
     "pyO3_bridge_status_not_exposed_by_gateway",
     "preferred_name_not_exposed_by_gateway",
+    "mission_execution_state_not_exposed_by_gateway",
     "rust_bus_health_inferred_from_gateway_uptime"
   ]
 }
@@ -104,6 +105,7 @@ Example output against a healthy, empty-chain gateway:
 5. **Network failure never throws.** A connection error returns a `DEGRADED` status with one finding per failed endpoint, so `dema status` still produces an honest report when the gateway is down.
 6. **`rust_bus.ready` is inferred from gateway uptime** (the gateway runs on top of the rust bus; if the gateway responds, the rust bus is up). This single inference is recorded in `unknown[]` so future readers can audit the assumption.
 7. **No POSTs, ever.** The adapter is pure read. Tests assert this by recording every method/path the fake gateway sees.
+8. **Receipt history is not mission execution.** `/chain` proves receipts exist, not that a mission executed. `missionExecuted` is therefore always `null` from this adapter, with `mission_execution_state_not_exposed_by_gateway` in `unknown[]`; the CLI renders it as `Mission executed: unknown`. The empty-chain finding fires only when the `/chain` probe actually succeeded (`chain.ok && length === 0`), so a failed probe stays a probe failure rather than reading as "no mission yet". Because the v0.1 field is `null` rather than `false`, `isReadyForBoundedDiagnostic` (which requires `=== false`) refuses on unknown — that refusal is the intended behaviour, not a regression: the gateway cannot attest the absence of a prior mission.
 
 ## Verification
 

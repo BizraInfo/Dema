@@ -1,9 +1,7 @@
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { defaultStatus } from "../../core/src/status.js";
 import { createGatewayHttpAdapter } from "./gateway-http-adapter.js";
 
-const execFileAsync = promisify(execFile);
 
 const LEGACY_SHELLOUT_ADAPTER = {
   mode: "legacy-shellout",
@@ -140,6 +138,82 @@ function legacyShelloutUnavailable(reason, finding) {
   );
 }
 
+// NODE0-SPAWN-EVIDENCE-1A — "did it run?" is an observation, not an errno guess.
+//
+// A previous revision excluded only ENOENT, so a permission-denied start
+// (EACCES: no PID, no `spawn` event, no side effect) was recorded as an
+// execution. The category of an error does not tell you whether a process
+// existed; the child's own lifecycle does. This helper reports the observation.
+function runShellout(bin, args, { timeoutMs = 30000, spawnImpl = execFile } = {}) {
+  return new Promise((resolve) => {
+    let started = false;
+    let settled = false;
+    let timedOut = false;
+    let deadline;
+    const finish = (error, stdout = "", stderr = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      if (timedOut && started) {
+        error = Object.assign(new Error(`Node0 status command exceeded ${timeoutMs} ms`, { cause: error }), {
+          code: "ETIMEDOUT",
+          signal: error?.signal ?? null,
+          killed: error?.killed ?? false,
+          cmd: error?.cmd,
+        });
+      }
+      resolve({ started, error: error ?? null, stdout: stdout ?? "", stderr: stderr ?? "" });
+    };
+    let child;
+    try {
+      // Prevent Node's timers from clamping an out-of-range limit to 1 ms.
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
+        throw Object.assign(new RangeError("Invalid Node0 status timeout"), { code: "ERR_OUT_OF_RANGE" });
+      }
+      child = spawnImpl(bin, args, {}, finish);
+    } catch (error) {
+      finish(error);
+      return;
+    }
+    // The ONE piece of evidence that a process existed.
+    child?.on?.("spawn", () => {
+      started = true;
+    });
+    child?.on?.("error", (error) => {
+      // Pre-spawn failures (ENOENT, EACCES) arrive here with started === false.
+      // The execFile callback also fires, but never assume it will.
+      finish(error);
+    });
+    if (!settled && timeoutMs > 0) {
+      deadline = setTimeout(() => {
+        timedOut = true;
+        // Close our pipes so inherited descriptors cannot delay completion.
+        // Kill only the direct child; wait for execFile completion, not kill().
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        try {
+          child.kill("SIGKILL");
+        } catch (error) {
+          finish(error);
+        }
+      }, timeoutMs);
+    }
+  });
+}
+
+// A child that reported `spawn` and then failed was executed. Pre-spawn refusals
+// never reach this path: they become `legacy_status_command_not_runnable`.
+function shelloutStartFailure(error, messageOverride = null) {
+  const wrapped = new Error(messageOverride ?? error?.message ?? "shellout failed");
+  wrapped.name = error?.name ?? "Error";
+  for (const key of ["code", "signal", "killed", "stdout", "stderr", "cmd"]) {
+    if (error?.[key] !== undefined) wrapped[key] = error[key];
+  }
+  wrapped.cause = error;
+  wrapped.shellout_started = true;
+  return wrapped;
+}
+
 export function createNode0Adapter(options = {}) {
   // Adapter dispatch (ADR-003): explicit `adapterMode` option wins, else
   // DEMA_NODE0_ADAPTER env var, else a configured gateway URL wins over
@@ -161,9 +235,12 @@ export function createNode0Adapter(options = {}) {
   }
 
   const command = options.command ?? process.env.DEMA_NODE0_STATUS_COMMAND;
+  // Injected so the timeout branch can be exercised without a 30 s wall clock.
+  const timeoutMs = options.timeoutMs ?? 30000;
 
   return {
     async status() {
+      const spawnImpl = options.spawnImpl ?? undefined;
       if (!command) {
         return legacyShelloutUnavailable(
           "legacy_status_command_not_configured",
@@ -173,24 +250,38 @@ export function createNode0Adapter(options = {}) {
 
       const [bin, ...args] = parseCommandLine(command);
       if (!bin) throw new Error("DEMA_NODE0_STATUS_COMMAND is empty");
-      let stdout;
-      try {
-        ({ stdout } = await execFileAsync(bin, args, { timeout: 30000 }));
-      } catch (error) {
-        if (error?.code === "ENOENT") {
-          return legacyShelloutUnavailable(
-            "legacy_status_command_unavailable",
-            `DEMA_NODE0_STATUS_COMMAND unavailable: ${error.message}`,
-          );
-        }
-        throw error;
+      const run = await runShellout(bin, args, { timeoutMs, ...(spawnImpl ? { spawnImpl } : {}) });
+
+      // Nothing started: the command is unusable, and no execution is recorded.
+      if (run.error && run.started === false) {
+        // Two pre-spawn refusals, two honest reasons. The ENOENT wording is the
+        // historical contract; a permission-denied start is a different fact.
+        const enoent = run.error?.code === "ENOENT";
+        return legacyShelloutUnavailable(
+          enoent ? "legacy_status_command_unavailable" : "legacy_status_command_not_runnable",
+          enoent
+            ? `DEMA_NODE0_STATUS_COMMAND unavailable: ${run.error?.message ?? "unknown error"}`
+            : `DEMA_NODE0_STATUS_COMMAND cannot start (${run.error?.code ?? "unknown"}): ${run.error?.message ?? "unknown error"}`,
+        );
       }
+      // It started and then failed (nonzero, signal, timeout): an execution.
+      // CodeRabbit (node0-adapter.js:225) — the captured output belongs on the
+      // error too, not only on the local variable, because a wrapper or a buffer
+      // overflow can hand back an error with no stdout/stderr of its own. Attach
+      // it explicitly; `shellout_started` is unchanged.
+      if (run.error) {
+        if (run.error.stdout === undefined) run.error.stdout = run.stdout;
+        if (run.error.stderr === undefined) run.error.stderr = run.stderr;
+        throw shelloutStartFailure(run.error);
+      }
+
       try {
         return withLegacyShelloutMetadata(
-          normalizeNode0Status(JSON.parse(stdout)),
+          normalizeNode0Status(JSON.parse(run.stdout)),
         );
       } catch (error) {
-        throw new Error(
+        throw shelloutStartFailure(
+          error,
           `DEMA_NODE0_STATUS_COMMAND returned non-JSON output: ${error.message}`,
         );
       }
