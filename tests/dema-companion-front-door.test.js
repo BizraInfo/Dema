@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildFirstLookHome, observeGovernedRuntime, renderFirstLookHome } from "../packages/core/src/dema-first-look-home.js";
-import { runShell } from "../packages/core/src/shell.js";
+import { resolveShellInputMode, runShell } from "../packages/core/src/shell.js";
 import { buildMissionDraftPreview, formatMissionDraftPreview } from "../packages/mission/src/mission-draft.js";
 
 function context(overrides = {}) {
@@ -232,6 +232,18 @@ test("unconfirmed and consent-like input cannot start a draft or consume authori
   assert.deepEqual(shell.calls, []);
   await shell.close();
   assert.match(shell.text(), /discarded/);
+});
+
+test("default cursor editing requires an undecoded capable terminal", () => {
+  const tty = { isTTY: true, setRawMode() {} };
+  const terminal = { input: tty, output: tty, term: "xterm" };
+  assert.equal(resolveShellInputMode(terminal), "composer");
+  assert.equal(resolveShellInputMode({ ...terminal, requested: "literal" }), "literal");
+  assert.equal(resolveShellInputMode({ requested: "composer" }), "composer");
+  for (const overrides of [
+    { input: undefined }, { output: undefined }, { input: { isTTY: true } },
+    { input: { ...tty, readableEncoding: "utf8" } }, { term: "dumb" },
+  ]) assert.equal(resolveShellInputMode({ ...terminal, ...overrides }), "literal");
 });
 
 async function composerFixture(t) {

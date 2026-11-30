@@ -55,6 +55,28 @@ test("C1 a nonempty last_receipt_hash with no matching receipt is UNKNOWN, never
   assert.match(r.inspect_command, /dema receipts/);
 });
 
+test("receipt metadata cannot substitute for independently read bytes", async () => {
+  const matching = { path: "/fixture/receipt.json", receipt_hash: HASH, attempt_id: "current" };
+  const corruptCatalog = [null, { receipt_hash: HASH }, matching];
+  const verify = async () => assert.fail("unmatched or unreadable bytes reached the verifier");
+  const state = { last_receipt_hash: HASH };
+  for (const list of [async () => corruptCatalog, async () => null, async () => { throw new Error("catalog unavailable"); }]) {
+    const r = await receiptFromStore({ state, list, verify, hashFile: () => { throw new Error("missing fixture bytes"); } });
+    assert.equal(r.reason, "receipt_not_found");
+    assert.equal(r.hash, null);
+  }
+});
+
+test("empty attempt identifiers and empty verifier replies never confer attribution", async () => {
+  const h = storeHarness({ receipts: [{ path: "/fixture/receipt.json", attempt_id: "" }], hashOf: () => HASH.slice(7) });
+  const state = { last_receipt_hash: HASH };
+  assert.equal((await receiptFromStore({ state, ...h })).reason, "attempt_id_absent");
+  const missingVerdict = await receiptFromStore({ state, ...h, verify: async () => null });
+  assert.equal(missingVerdict.verification, "UNKNOWN");
+  assert.equal(missingVerdict.reason, "receipt_verification_failed");
+  assert.equal((await receiptFromStore({ state: null, listSeasons: async () => null })).reason, "mission_receipt_not_bound");
+});
+
 // ── FIXTURE 2: receipt exists but its attempt ≠ the mission attempt ─────────
 test("C2 attempt_id comes from the receipt, never from the mission id", async () => {
   const h = storeHarness({

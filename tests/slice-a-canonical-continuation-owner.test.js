@@ -157,6 +157,12 @@ test("a valid Season cannot supply or override the executing identity", async ()
     assert.equal(measured.continuation.reason, "repository_commit_mismatch");
     assert.equal(measured.continuation.mission_id, undefined);
     assert.equal(measured.continuation.authority_delta, 0);
+    const workshop = JSON.parse(execFileSync(process.execPath, [CLI, "return", "--json", "--season", SEASON], {
+      cwd: REPO, env: { ...process.env, DEMA_HOME: home }, encoding: "utf8",
+    }));
+    assert.equal(workshop.continuity.status, "BLOCKED");
+    assert.match(workshop.hold.why, /repository_commit_mismatch/);
+    assert.equal(workshop.last_verified_receipt.state, "UNKNOWN");
   } finally {
     await rm(home, { recursive: true, force: true });
   }

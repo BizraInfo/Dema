@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyInstalledReleaseSource } from "../packages/installer/src/release-source-binding.js";
+import { readExecutingRepositoryBinding } from "../packages/mission/src/executing-repository-binding.js";
 
 async function fixture(t, withOmission = false) {
   const root = await mkdtemp(join(tmpdir(), "dema-installed-binding-"));
@@ -42,6 +43,24 @@ async function fixture(t, withOmission = false) {
   return { dema, commit, tree, manifest, publish };
 }
 
+test("the Git source observer fails closed at each unresolved or malformed identity seam", async () => {
+  const head = "a".repeat(40);
+  const fail = () => { throw new Error("fixture failure"); };
+  for (const [reason, runGit] of [
+    ["git_runner_missing", null],
+    ["executing_commit_unresolved", fail],
+    ["executing_commit_malformed", () => "not a commit"],
+    ["executing_tree_unresolved", (args) => args[1] === "HEAD" ? head : fail()],
+    ["executing_tree_malformed", (args) => args[1] === "HEAD" ? head : "not a tree"],
+  ]) {
+    const result = await readExecutingRepositoryBinding({ runGit });
+    assert.equal(result.reason, reason);
+    assert.equal(result.commit, null);
+    assert.equal(result.tree, null);
+    assert.equal(result.authority_delta, 0);
+  }
+});
+
 test("Git-less release source identity is measured independently from the saved Season", async (t) => {
   const { dema, commit, tree } = await fixture(t);
   assert.deepEqual(await verifyInstalledReleaseSource(dema), {
@@ -52,7 +71,13 @@ test("Git-less release source identity is measured independently from the saved 
 test("the release owner can account for the export-ignored notes, not missing code", async (t) => {
   const { dema, manifest, publish } = await fixture(t, true);
   assert.equal((await verifyInstalledReleaseSource(dema)).ok, true);
-  manifest.dema_source.export_omissions[0].path = "bin/dema";
+  const omission = manifest.dema_source.export_omissions[0];
+  for (const malformed of [{}, [omission, omission], [{ ...omission, mode: "100755" }], [{ ...omission, oid: null }], [{ ...omission, oid: "x" }]]) {
+    manifest.dema_source.export_omissions = malformed;
+    await publish();
+    assert.equal((await verifyInstalledReleaseSource(dema)).reason, "installed_source_unverifiable");
+  }
+  manifest.dema_source.export_omissions = [{ ...omission, path: "bin/dema" }];
   await publish();
   assert.equal((await verifyInstalledReleaseSource(dema)).reason, "installed_source_unverifiable");
 });
