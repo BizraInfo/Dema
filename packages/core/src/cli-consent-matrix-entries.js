@@ -302,10 +302,10 @@ export const CLI_CONSENT_MATRIX_ENTRIES = Object.freeze([
   readOnly("doctor", "tests/doctor-dashboard-cli.test.js"),
   row(
     "dashboard",
-    ["read_only", "local_write"],
+    ["read_only", "local_write", "network"],
     "subcommand_gated",
-    "Writes a temporary dashboard HTML file and launches the OS opener; operator-initiated only, no transport call in-process",
-    ["tests/doctor-dashboard-cli.test.js"],
+    "Asks the Node0 adapter for status before rendering (gateway-http reach when DEMA_NODE0_ADAPTER/DEMA_GATEWAY_URL select it), then writes a temporary dashboard HTML file and launches the OS opener; operator-initiated only",
+    ["tests/dashboard-network-reach.test.js", "tests/doctor-dashboard-cli.test.js"],
   ),
   readOnly("ambient", "tests/ambient.test.js"),
   readOnly("ambient:json", "tests/ambient.test.js"),

@@ -1,6 +1,6 @@
 {
   "schema": "bizra.dema.capability_correspondence.v1",
-  "why": "Every exotic capability a CLI consent-matrix row declares must name the file that owns the capability and the test that exercises it. This ledger is that naming. It exists because the `mission` row once declared `network` + `external_runtime` for a command whose module contained no runtime URL, no fetch and no http import, and the parity test that was supposed to catch it derived its expectation from the matrix itself. CLAIMS-TO-CODE-CORRESPONDENCE-1A, PR #524 review: the `dashboard` row was corrected from `network` to `local_write` because apps/cli/src/commands/dashboard.js makes no transport call — it writes a temporary HTML file and spawns the OS opener. Its entry was removed rather than pointed at tests/doctor-dashboard-cli.test.js, which exercises `doctor` and never `cmd_dashboard`.",
+  "why": "Every exotic capability a CLI consent-matrix row declares must name the file that owns the capability and the test that exercises it. This ledger is that naming. It exists because the `mission` row once declared `network` + `external_runtime` for a command whose module contained no runtime URL, no fetch and no http import, and the parity test that was supposed to catch it derived its expectation from the matrix itself. CLAIMS-TO-CODE-CORRESPONDENCE-1A, PR #524 review: the `dashboard` row was corrected from `network` to `local_write` because apps/cli/src/commands/dashboard.js makes no transport call — it writes a temporary HTML file and spawns the OS opener. The entry now points at tests/dashboard-network-reach.test.js, which pins the adapter construction and the status call before render; tests/doctor-dashboard-cli.test.js exercises `doctor` and never `cmd_dashboard`, so it is not used as this row's evidence.",
   "guarded_classes": [
     "network",
     "external_runtime",
@@ -88,6 +88,14 @@
       "owner": "apps/cli/src/commands/authorship.js",
       "evidence_test": "tests/authorship-key-store.test.js",
       "note": "Key material is created only behind an exact-consent phrase; the store lives outside the repository."
+    },
+    {
+      "command": "dashboard",
+      "class": "network",
+      "owner": "apps/cli/src/commands/dashboard.js",
+      "mechanism": "statusWithLocalIdentity",
+      "evidence_test": "tests/dashboard-network-reach.test.js",
+      "note": "PR #524 review: my first correction narrowed this row to local_write on a grep that looked for fetch/http and missed `createNode0Adapter()` at module scope plus `statusWithLocalIdentity(adapter)` before the render. Under DEMA_NODE0_ADAPTER=gateway-http that is real gateway reach, so `network` is restored and this entry records it."
     }
   ]
 }
