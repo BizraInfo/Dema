@@ -29,6 +29,7 @@ import { cmd_foundation } from "./commands/foundation.js";
 import { cmd_realm } from "./commands/realm.js";
 import { cmd_mission } from "./commands/mission.js";
 import { cmd_season } from "./commands/season.js";
+import { cmd_return } from "./commands/return.js";
 import { cmd_recovery } from "./commands/recovery.js";
 import { cmd_founder } from "./commands/founder.js";
 import { cmd_voice } from "./commands/voice.js";
@@ -235,6 +236,11 @@ Orientation:
                     Verify a witness receipt (latest or by path)
   dema mission run health [--dry-run] [--json]
                     Node0 health snapshot mission; requires --consent to save
+  dema return [--json] [--no-color]
+                    Workshop return screen for the selected season (--season <id>): recovered
+                    mission, last verified receipt or explicit UNKNOWN (inspect, never retry),
+                    and one primary action. Read-only; Enter reviews, it grants nothing;
+                    DEMA_NO_TUI=1 or --json forces the deterministic text/JSON fallback
   dema season save --season <id> --mission <id> --phase <PHASE> --next <ACTION> --repo-commit <sha40> --repo-tree <sha40> [--step <s>]... [--must-not-repeat <s>]... [--pending-consent none|<phrase>::<scope>]... [--from <state.json>] [--dema-home <path>] [--json]
                     Durably persist ONE bounded season checkpoint under DEMA_HOME:
                     content-addressed state + save receipt + atomically replaced HEAD.
@@ -757,6 +763,11 @@ const REGISTERED_COMMANDS_LIST = [
     command: "season",
     description:
       "durable local season state: save / status / resume a bounded continuation checkpoint",
+  },
+  {
+    command: "return",
+    description:
+      "workshop return quest: the season you left, what is proved, one next action (read-only)",
   },
   { command: "status", description: "show Node0 readiness" },
   { command: "status:json", description: "machine-readable status" },
@@ -1355,6 +1366,7 @@ const COMMAND_TABLE = {
   consent: cmd_consent,
   mission: cmd_mission,
   season: cmd_season,
+  return: cmd_return,
   recovery: cmd_recovery,
   founder: cmd_founder,
   voice: cmd_voice,

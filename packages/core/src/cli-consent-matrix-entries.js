@@ -37,6 +37,7 @@ function readOnly(cmd, testRef, detail = "Read-only CLI surface; no DEMA_HOME mu
 /** @type {ReadonlyArray<ReturnType<typeof row>>} */
 export const CLI_CONSENT_MATRIX_ENTRIES = Object.freeze([
   readOnly("active", "tests/dema-first-look-home.test.js", "Bare dema routes to first-look companion home"),
+  readOnly("return", "tests/return-quest-screen.test.js", "Workshop return screen: reads season + receipt, grants nothing"),
   readOnly("", "tests/dema-first-look-home.test.js", "Alias for bare dema invocation"),
   readOnly("chat", "tests/chat-router-cli.test.js"),
   readOnly("welcome", "tests/dema-birth-loop-cli.test.js"),

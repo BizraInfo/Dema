@@ -19,6 +19,7 @@ const COMMAND_SURFACE = [
   "",
   "chat",
   "welcome",
+  "return",
   "first-run",
   "onboard",
   "preview-card",
