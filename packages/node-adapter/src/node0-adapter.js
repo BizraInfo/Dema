@@ -148,18 +148,31 @@ function runShellout(bin, args, { timeoutMs = 30000, spawnImpl = execFile } = {}
   return new Promise((resolve) => {
     let started = false;
     let settled = false;
-    const settle = (value) => {
+    let timedOut = false;
+    let deadline;
+    const finish = (error, stdout = "", stderr = "") => {
       if (settled) return;
       settled = true;
-      resolve(value);
+      clearTimeout(deadline);
+      if (timedOut && started) {
+        error = Object.assign(new Error(`Node0 status command exceeded ${timeoutMs} ms`, { cause: error }), {
+          code: "ETIMEDOUT",
+          signal: error?.signal ?? null,
+          killed: error?.killed ?? false,
+          cmd: error?.cmd,
+        });
+      }
+      resolve({ started, error: error ?? null, stdout: stdout ?? "", stderr: stderr ?? "" });
     };
     let child;
     try {
-      child = spawnImpl(bin, args, { timeout: timeoutMs }, (error, stdout, stderr) => {
-        settle({ started, error: error ?? null, stdout: stdout ?? "", stderr: stderr ?? "" });
-      });
+      // Prevent Node's timers from clamping an out-of-range limit to 1 ms.
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
+        throw Object.assign(new RangeError("Invalid Node0 status timeout"), { code: "ERR_OUT_OF_RANGE" });
+      }
+      child = spawnImpl(bin, args, {}, finish);
     } catch (error) {
-      settle({ started: false, error, stdout: "", stderr: "" });
+      finish(error);
       return;
     }
     // The ONE piece of evidence that a process existed.
@@ -169,8 +182,22 @@ function runShellout(bin, args, { timeoutMs = 30000, spawnImpl = execFile } = {}
     child?.on?.("error", (error) => {
       // Pre-spawn failures (ENOENT, EACCES) arrive here with started === false.
       // The execFile callback also fires, but never assume it will.
-      settle({ started, error, stdout: "", stderr: "" });
+      finish(error);
     });
+    if (!settled && timeoutMs > 0) {
+      deadline = setTimeout(() => {
+        timedOut = true;
+        // Close our pipes so inherited descriptors cannot delay completion.
+        // Kill only the direct child; wait for execFile completion, not kill().
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        try {
+          child.kill("SIGKILL");
+        } catch (error) {
+          finish(error);
+        }
+      }, timeoutMs);
+    }
   });
 }
 

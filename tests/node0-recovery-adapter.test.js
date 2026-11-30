@@ -139,6 +139,54 @@ test("a child that outlives an injected timeout is recorded as started and kille
   assert.equal(thrown.killed, true, "the timeout must be observed as a kill, not inferred from an exit code");
 });
 
+test("the shellout deadline terminates a SIGTERM-resistant direct child", {
+  skip: process.platform === "win32" && "requires POSIX signal handlers",
+}, async (t) => {
+  const { createNode0Adapter } = await import("../packages/node-adapter/src/node0-adapter.js");
+  const dir = mkdtempSync(join(tmpdir(), "dema-timeout-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pidPath = join(dir, "ready.pid");
+  const fixture = join(dir, "resistant.cjs");
+  writeFileSync(fixture, `
+    process.on("SIGTERM", () => {});
+    require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
+    // Independent fallback: the RED run must end even with the broken adapter.
+    setTimeout(() => console.log("{}"), 2800);
+  `);
+  const adapter = createNode0Adapter({
+    adapterMode: "legacy-shellout",
+    command: [process.execPath, fixture].map((arg) => JSON.stringify(arg)).join(" "),
+    timeoutMs: 900,
+  });
+  const start = performance.now();
+  const error = await adapter.status().then(() => null, (failure) => failure);
+  const elapsed = performance.now() - start;
+  const pid = Number(readFileSync(pidPath, "utf8"));
+  assert.ok(Number.isInteger(pid) && pid > 0, "the fixture installed its SIGTERM handler");
+  assert.ok(elapsed < 2300, `waited ${Math.round(elapsed)} ms for a 900 ms deadline`);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "the direct child has exited");
+  assert.equal(error?.code, "ETIMEDOUT");
+  assert.equal(error.shellout_started, true);
+  assert.equal(error.signal, "SIGKILL");
+});
+
+test("SIGKILL observed before the shellout deadline is not a timeout", {
+  skip: process.platform === "win32" && "requires POSIX signal reporting",
+}, async () => {
+  const { createNode0Adapter } = await import("../packages/node-adapter/src/node0-adapter.js");
+  const adapter = createNode0Adapter({
+    adapterMode: "legacy-shellout",
+    command: `${JSON.stringify(process.execPath)} -e 'process.kill(process.pid, "SIGKILL")'`,
+    timeoutMs: 3000,
+  });
+  await assert.rejects(adapter.status(), (error) => {
+    assert.equal(error.shellout_started, true);
+    assert.equal(error.signal, "SIGKILL");
+    assert.notEqual(error.code, "ETIMEDOUT");
+    return true;
+  });
+});
+
 // CodeRabbit (node0-adapter.js:225) — when a started child fails, the caller
 // must still receive what the child printed. Tested with a spawnImpl that does
 // NOT populate error.stdout/stderr (a real shape for wrappers and for buffer
