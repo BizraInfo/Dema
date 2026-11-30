@@ -302,9 +302,9 @@ export const CLI_CONSENT_MATRIX_ENTRIES = Object.freeze([
   readOnly("doctor", "tests/doctor-dashboard-cli.test.js"),
   row(
     "dashboard",
-    ["read_only", "network"],
+    ["read_only", "local_write"],
     "subcommand_gated",
-    "Opens local browser via xdg-open; operator-initiated only",
+    "Writes a temporary dashboard HTML file and launches the OS opener; operator-initiated only, no transport call in-process",
     ["tests/doctor-dashboard-cli.test.js"],
   ),
   readOnly("ambient", "tests/ambient.test.js"),

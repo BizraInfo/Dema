@@ -7,9 +7,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import {
   CAPABILITY_CORRESPONDENCE_SCHEMA,
@@ -18,6 +18,7 @@ import {
   verifyCapabilityCorrespondence,
 } from "../packages/core/src/capability-correspondence.js";
 import {
+  isRegularFileInRoot,
   loadLedger,
   runCapabilityCorrespondenceCheck,
 } from "../scripts/review/capability-correspondence-check.mjs";
@@ -174,5 +175,98 @@ test("an absent or schema-mismatched ledger is refused, never treated as empty-a
     assert.deepEqual(loaded.entries, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── PR #524 review findings (Greptile + Codex + CodeRabbit), RED first ───────
+// Each of these was a way to satisfy the gate without naming any code.
+
+test("a self-alias cannot satisfy the gate", () => {
+  const out = verifyCapabilityCorrespondence({
+    matrixEntries: matrix(["status", ["external_runtime"]]),
+    ledgerEntries: [{ command: "status", class: "external_runtime", alias_of: "status" }],
+    ...disk,
+  });
+  assert.deepEqual(out.findings.map((f) => f.code), ["alias_cycle"]);
+});
+
+test("mutually-aliasing entries cannot satisfy the gate", () => {
+  const out = verifyCapabilityCorrespondence({
+    matrixEntries: matrix(["a", ["network"]], ["b", ["network"]]),
+    ledgerEntries: [
+      { command: "a", class: "network", alias_of: "b" },
+      { command: "b", class: "network", alias_of: "a" },
+    ],
+    ...disk,
+  });
+  assert.deepEqual(out.findings.map((f) => f.code).sort(), ["alias_cycle", "alias_cycle"]);
+});
+
+test("a three-row alias cycle cannot satisfy the gate", () => {
+  const out = verifyCapabilityCorrespondence({
+    matrixEntries: matrix(["a", ["network"]], ["b", ["network"]], ["c", ["network"]]),
+    ledgerEntries: [
+      { command: "a", class: "network", alias_of: "b" },
+      { command: "b", class: "network", alias_of: "c" },
+      { command: "c", class: "network", alias_of: "a" },
+    ],
+    ...disk,
+  });
+  assert.ok(out.findings.every((f) => f.code === "alias_cycle"), JSON.stringify(out.findings));
+});
+
+test("a directory is not a file, and a path outside the root is not evidence", () => {
+  const dir = mkdtempSync(join(tmpdir(), "dema-dirs-"));
+  // A sibling of `dir`, so the traversal below provably points at an existing
+  // file OUTSIDE the root regardless of how deep tmpdir() is. An earlier version
+  // hardcoded "../../etc/passwd" and silently passed under an isolated TMPDIR,
+  // where that path resolves inside the temp tree and does not exist — a vacuous
+  // pass of exactly the kind this slice exists to prevent.
+  const outside = join(dirname(dir), `outside-proof-${process.pid}.txt`);
+  try {
+    mkdirSync(join(dir, "packages/core/src"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "tests/real.test.js"), "// real\n");
+    writeFileSync(outside, "outside the root\n");
+
+    assert.equal(isRegularFileInRoot(dir, "packages/core/src"), false, "a directory is not an owner file");
+    assert.equal(isRegularFileInRoot(dir, "tests"), false, "a directory is not an evidence file");
+    assert.equal(isRegularFileInRoot(dir, "tests/real.test.js"), true, "a real file inside the root is accepted");
+    assert.equal(isRegularFileInRoot(dir, "/etc/passwd"), false, "an absolute path is never inside the root");
+    assert.equal(existsSync(outside), true, "the traversal target must exist for this assertion to mean anything");
+    assert.equal(
+      isRegularFileInRoot(dir, `../${basename(outside)}`),
+      false,
+      "a traversal to an existing file outside the root is refused",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outside, { force: true });
+  }
+});
+
+test("a traversal path in the ledger is refused by the live wrapper", () => {
+  const dir = mkdtempSync(join(tmpdir(), "dema-traversal-"));
+  const outside = join(dirname(dir), `outside-ledger-${process.pid}.txt`);
+  try {
+    writeFileSync(outside, "outside\n");
+    mkdirSync(join(dir, "docs/correspondence"), { recursive: true });
+    const rel = `../${basename(outside)}`;
+    writeFileSync(
+      join(dir, "docs/correspondence/capability-owners.v1.json"),
+      JSON.stringify({
+        schema: CAPABILITY_CORRESPONDENCE_SCHEMA,
+        // The path EXISTS on disk — only the containment rule refuses it.
+        entries: [{ command: "status", class: "external_runtime", owner: rel, evidence_test: rel }],
+      }),
+    );
+    const out = runCapabilityCorrespondenceCheck({ root: dir });
+    assert.equal(out.ok, false);
+    const codes = out.result.findings.map((f) => f.code);
+    assert.ok(codes.includes("owner_file_absent"), codes.join(","));
+    assert.ok(codes.includes("evidence_file_absent"), codes.join(","));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outside, { force: true });
   }
 });

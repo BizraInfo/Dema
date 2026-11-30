@@ -8,9 +8,9 @@
 // header for the three measured attempts that produced more false accusations
 // than findings.
 
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CLI_CONSENT_MATRIX_ENTRIES } from "../../packages/core/src/cli-consent-matrix-entries.js";
 import {
@@ -22,6 +22,25 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const LEDGER_REL = "docs/correspondence/capability-owners.v1.json";
 const JSON_MODE = process.argv.includes("--json");
+
+/**
+ * A ledger entry may only point at a REGULAR FILE inside the repository root.
+ * `existsSync` alone accepted a directory (`owner: "packages"`), an absolute
+ * path, and `../` escapes — all three would have satisfied the gate without
+ * naming any code. Reported by Greptile and Codex on PR #524.
+ */
+export function isRegularFileInRoot(root, relPath) {
+  if (typeof relPath !== "string" || relPath.length === 0) return false;
+  if (isAbsolute(relPath)) return false;
+  const target = resolve(root, relPath);
+  const within = relative(root, target);
+  if (within === "" || within.startsWith(`..${sep}`) || within === ".." || isAbsolute(within)) return false;
+  try {
+    return statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
 
 export function loadLedger({ root = REPO_ROOT } = {}) {
   const path = join(root, LEDGER_REL);
@@ -49,7 +68,7 @@ export function runCapabilityCorrespondenceCheck({ root = REPO_ROOT } = {}) {
   const result = verifyCapabilityCorrespondence({
     matrixEntries: CLI_CONSENT_MATRIX_ENTRIES,
     ledgerEntries: ledger.entries,
-    fileExists: (rel) => existsSync(join(root, rel)),
+    fileExists: (rel) => isRegularFileInRoot(root, rel),
     readFile: (rel) => {
       try {
         return readFileSync(join(root, rel), "utf8");
@@ -65,7 +84,7 @@ export function runCapabilityCorrespondenceCheck({ root = REPO_ROOT } = {}) {
   });
 }
 
-if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const out = runCapabilityCorrespondenceCheck();
   if (JSON_MODE) {
     console.log(JSON.stringify(out, null, 2));
