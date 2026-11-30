@@ -151,19 +151,27 @@ test("the shellout deadline terminates a SIGTERM-resistant direct child", {
     process.on("SIGTERM", () => {});
     require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));
     // Independent fallback: the RED run must end even with the broken adapter.
-    setTimeout(() => console.log("{}"), 2800);
+    setTimeout(() => console.log("{}"), 20000);
   `);
+  // Greptile (tests/node0-recovery-adapter.test.js:164) — the deadline must not
+  // race the child's own startup. With a 900 ms budget a loaded runner can take
+  // longer than that to exec node, the kill lands BEFORE the fixture writes
+  // ready.pid, and the readFileSync below throws ENOENT while the adapter is
+  // correct (control run: timeoutMs=5 -> ETIMEDOUT, started=true, pidFile=ENOENT).
+  // Measured startup here is ~30-80 ms, so 3000 ms keeps >30x headroom and keeps
+  // a MISSING ready.pid meaningful instead of racy.
+  const DEADLINE_MS = 3000;
   const adapter = createNode0Adapter({
     adapterMode: "legacy-shellout",
     command: [process.execPath, fixture].map((arg) => JSON.stringify(arg)).join(" "),
-    timeoutMs: 900,
+    timeoutMs: DEADLINE_MS,
   });
   const start = performance.now();
   const error = await adapter.status().then(() => null, (failure) => failure);
   const elapsed = performance.now() - start;
   const pid = Number(readFileSync(pidPath, "utf8"));
   assert.ok(Number.isInteger(pid) && pid > 0, "the fixture installed its SIGTERM handler");
-  assert.ok(elapsed < 2300, `waited ${Math.round(elapsed)} ms for a 900 ms deadline`);
+  assert.ok(elapsed < DEADLINE_MS + 3000, `waited ${Math.round(elapsed)} ms for a ${DEADLINE_MS} ms deadline`);
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "the direct child has exited");
   assert.equal(error?.code, "ETIMEDOUT");
   assert.equal(error.shellout_started, true);
