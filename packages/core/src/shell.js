@@ -158,7 +158,7 @@ export async function runShell({
   const composing = inputMode === "composer" && isTTY && typeof input.setRawMode === "function" &&
     !input.readableEncoding && process.env.TERM !== "dumb";
   if (inputMode === "composer") output.write(composing
-    ? "Composer: arrows, Home/End, Backspace/Delete edit; framed paste stays payload. Enter reviews; Ctrl+C cancels.\n"
+    ? "Composer: Enter reviews · Ctrl+C cancels · Ctrl+D leaves.\nArrows edit. Pasted text stays in your draft.\n"
     : "Composer unavailable; using the literal input review.\n");
   const rl = composing ? createComposer(input, output) : createInterface({ input, output, prompt: PROMPT, terminal: false });
   const utf8Validator = new TextDecoder("utf-8", { fatal: true });
@@ -312,7 +312,7 @@ export async function runShell({
         rl.close();
         return;
       }
-      if (line.trim() === "help") {
+      if (line.trim() === "help" || (homeProvider && line.trim() === "?")) {
         if (homeProvider) {
           output.write('Terminal shortcut: explore "/absolute/folder" — folder metadata only.\n');
           await runCommand(["help"]);
@@ -321,6 +321,12 @@ export async function runShell({
       }
       if (homeProvider && ["home", "home --details", "active", "chat"].includes(line.trim())) {
         await showHome({ details: line.trim() === "home --details" });
+        return;
+      }
+
+      if (homeProvider && /^(?:explore|help me organize my research[.!]?)$/i.test(line.trim())) {
+        intentState = "FOLDER";
+        output.write("Which folder should I count? File contents stay unread.\nEnter its absolute path, or press Enter to go back.\n");
         return;
       }
 
@@ -422,8 +428,8 @@ export async function runShell({
         await routeIntention(submitted);
       } finally {
         if (!closed) {
-          intentState = "READY";
-          rl.setPrompt(PROMPT);
+          if (intentState !== "FOLDER") intentState = "READY";
+          rl.setPrompt(intentState === "FOLDER" ? "folder> " : PROMPT);
           promptIfOpen();
         }
       }
@@ -438,6 +444,17 @@ export async function runShell({
       sigintCount = 0;
       if (intentState === "CANCEL" || intentState === "REFUSED") intentState = "READY";
       if (intentState === "ROUTE" || intentState === "CONFIRM") return;
+
+      if (intentState === "FOLDER") {
+        if (!rawLine && !payload) return cancelDraft("folder_selection_cancelled");
+        if (!rawLine.startsWith("/") || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(rawLine)) {
+          output.write("Enter one absolute path, or press Enter to go back.\n");
+          promptIfOpen();
+          return;
+        }
+        appendDraftLine("explore " + JSON.stringify(rawLine) + "\n", "Review this folder before counting its files.");
+        return;
+      }
 
       if (editing) {
         if (!payload && rawLine === `:done ${editToken}`) {

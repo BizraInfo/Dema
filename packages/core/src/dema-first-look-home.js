@@ -871,7 +871,7 @@ function renderCompanionHome(envelope, options) {
     add(envelope.recommended_next_step);
     add();
   }
-  add("Explore a folder");
+  add("Count files in a folder");
   add("  explore /absolute/folder", Theme.muted);
   add("Check readiness: doctor · Personalize anytime: setup");
   add();
@@ -886,7 +886,7 @@ function renderCompanionHome(envelope, options) {
     add("Runtime not observed · model not checked", Theme.muted);
   }
   add("Preview-only. Actions need your consent.", Theme.muted);
-  add("return · home --details · receipts · help", Theme.muted);
+  add("return · home --details · receipts · ? help", Theme.muted);
   return lines.join("\n");
 }
 

@@ -159,11 +159,31 @@ async function shellHarness(registeredCommands) {
 test("a reviewed ordinary-language goal reaches the existing draft exactly once", async () => {
   const shell = await shellHarness();
   try {
-    await shell.send("Help me organize my research");
+    await shell.send("Help me plan a reading schedule");
     assert.deepEqual(shell.calls, []);
     await shell.submit();
-    assert.deepEqual(shell.calls, [["mission", "draft", "Help me organize my research"]]);
+    assert.deepEqual(shell.calls, [["mission", "draft", "Help me plan a reading schedule"]]);
     assert.match(shell.text(), /draft.*nothing has run/i);
+  } finally { await shell.close(); }
+});
+
+test("the welcome goal guides a reviewed folder census and supports backing out", async () => {
+  const shell = await shellHarness();
+  try {
+    await shell.send("Help me organize my research");
+    await shell.submit();
+    assert.match(shell.text(), /Which folder/);
+    await shell.send("relative");
+    assert.match(shell.text(), /absolute path/);
+    await shell.send("");
+    assert.deepEqual(shell.calls, []);
+    await shell.send("explore");
+    await shell.submit();
+    const path = '/tmp/my "field notes"';
+    await shell.send(path);
+    assert.deepEqual(shell.calls, []);
+    await shell.submit();
+    assert.deepEqual(shell.calls, [["library", "census", "--root", path]]);
   } finally { await shell.close(); }
 });
 
