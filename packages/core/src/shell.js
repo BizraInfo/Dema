@@ -330,6 +330,14 @@ export async function runShell({
       const goalText = line.trim();
       const isGoal = chatResult.intent === "unknown" ||
         (chatResult.intent === "command-suggestion" && /^help\s+me\s+/i.test(goalText));
+      if (homeProvider && chatResult.intent === "unknown" && /^(?:what|why|when|where|which|who|whose|whom|how)\b/i.test(goalText)) {
+        const query = goalText.match(/^([^\r\n]+?\?)(?:\s+--scope\s+(?:"([^"\r\n]+)"|(\/\S+)))?$/u);
+        if (query) {
+          const scope = query[2] ?? query[3];
+          await runCommand(["ask", "--guided", "--question", query[1], ...(scope ? ["--scope", scope] : [])]);
+          return;
+        }
+      }
       if (homeProvider && isGoal && /\s/.test(goalText) && !/^(?:GO:|explore(?:\s|$))/i.test(goalText)) {
         output.write("I'll turn this into a mission draft; nothing has run.\n");
         await runCommand(["mission", "draft", rawText.trim()]);

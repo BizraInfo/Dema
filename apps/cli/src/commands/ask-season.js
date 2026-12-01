@@ -46,10 +46,12 @@ export async function readSeasonAnswer(demaHome, hash, { scope } = {}) {
   }
 }
 
+export const askPinConsent = (hash, seasonId) => `PIN ASK ${hash} TO SEASON ${seasonId}`;
+
 export async function pinSeasonAnswer({ demaHome, seasonId, hash, scope, consent }) {
   if (typeof hash !== "string" || !HASH.test(hash)) return refused("ask_hash_invalid");
   if (!seasonId || !scope || scope.startsWith("-")) return refused("season_and_scope_required");
-  const required = `PIN ASK ${hash} TO SEASON ${seasonId}`;
+  const required = askPinConsent(hash, seasonId);
   if (consent !== required) return { ...refused("exact_consent_required"), required_consent: required };
   const listed = await listSeasons({ demaHome });
   if (!listed.ok || listed.selected_season_id !== seasonId) return refused("explicit_season_selection_required");

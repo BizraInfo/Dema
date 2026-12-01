@@ -196,3 +196,18 @@ test("RQ-12 the screen is pure: no clock, no fs, no network in the kernel", asyn
     assert.ok(!src.includes(forbidden), `kernel must not use ${forbidden}`);
   }
 });
+
+test("Workshop wraps saved citations and shows historical source hashes as immutable data", () => {
+  const hashes = ["sha256:" + "a".repeat(64)];
+  const model = buildReturnQuestScreen({ savedAnswer: {
+    ok: true, answer: "first\x1b[31m red\x1b[0m\u2028 result " + "abc ".repeat(40),
+    source_refs: ["source.md"], source_hashes: hashes,
+  } });
+  hashes[0] = "changed";
+  assert.ok(Object.isFrozen(model.saved_answer));
+  assert.ok(Object.isFrozen(model.saved_answer.source_refs));
+  const text = renderReturnQuestScreen(model, { width: 30 });
+  assert.match(text, /first red result/);
+  assert.doesNotMatch(text, /changed|\[31m|\u2028/);
+  assert.ok(text.split("\n").every(line => line.length <= 30));
+});

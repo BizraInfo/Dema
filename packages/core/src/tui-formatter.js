@@ -21,6 +21,7 @@
 
 // Theme port — bizra-cli/src/theme.rs design language adapted to JS.
 // See docs/06-adr/ADR-013-visual-language-isomorphism-bizra-cli-to-dema.md
+import { stripVTControlCharacters } from "node:util";
 import { Theme } from "./dema-theme.js";
 
 // ─── ANSI primitives ───────────────────────────────────────────────────────
@@ -138,6 +139,20 @@ function wrap(s, width) {
 }
 
 export { wrap as wrapTerminalText };
+
+// Ask receipts contain user and corpus text. Preserve line breaks without terminal commands.
+export function renderResearchAnswer(answer, width = 78) {
+  return stripVTControlCharacters(answer).split("\n").flatMap(line => {
+    const clean = line.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "");
+    return wrap(clean, width).flatMap(row => {
+      if (row.length <= width) return [row];
+      const chars = Array.from(row);
+      const parts = [];
+      for (let i = 0; i < chars.length; i += width) parts.push(chars.slice(i, i + width).join(""));
+      return parts;
+    });
+  }).join("\n");
+}
 
 function lineBox(content, opts) {
   const { width, c } = opts;

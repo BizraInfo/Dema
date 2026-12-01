@@ -167,6 +167,20 @@ test("a reviewed ordinary-language goal reaches the existing draft exactly once"
   } finally { await shell.close(); }
 });
 
+test("a reviewed research question opens the guided Ask without scope or consent", async () => {
+  const shell = await shellHarness();
+  const question = "What did I decide last week?";
+  try {
+    await shell.send(question);
+    assert.deepEqual(shell.calls, []);
+    await shell.submit();
+    assert.deepEqual(shell.calls, [["ask", "--guided", "--question", question]]);
+    await shell.send(question + ' --scope "/tmp/my research"');
+    await shell.submit();
+    assert.deepEqual(shell.calls[1], ["ask", "--guided", "--question", question, "--scope", "/tmp/my research"]);
+  } finally { await shell.close(); }
+});
+
 test("an explicitly phrased goal is not mistaken for a near-match command", async () => {
   const shell = await shellHarness([{ command: "recovery", description: "preview recovery" }]);
   const goal = "Help me recover an unfinished project";

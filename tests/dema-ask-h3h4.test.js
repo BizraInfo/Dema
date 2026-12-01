@@ -144,6 +144,8 @@ test("CLI: write receipt under DEMA_HOME/ask and re-verify (reboot simulation)",
     assert.equal(out.receipt.source_hashes[idx], diskHash);
 
     // Re-verify from disk receipt (simulates after reboot)
+    const absent = await runAskVerify({ receiptPath: out.receiptPath, scope: join(scope, "missing") });
+    assert.equal(absent.ok, false);
     const again = await runAskVerify({ receiptPath: out.receiptPath, scope });
     assert.equal(again.ok, true, JSON.stringify(again.verified?.blocked_by));
   } finally {
@@ -210,7 +212,9 @@ test("llm_invoke path with injected fetch: secret still absent from prompt", asy
 test("gatherAskScopeDocs returns relative paths and disk hashes", async () => {
   const scope = fixtureScope();
   try {
+    writeFileSync(join(scope, "large.md"), Buffer.alloc(256001, 65));
     const g = await gatherAskScopeDocs(scope);
+    assert.deepEqual(g.skipped_oversize, [{ path: "large.md", size_bytes: 256001, max_file_bytes: 256000 }]);
     assert.equal(g.ok, true);
     assert.ok(g.docs.some((d) => d.path === "allowed-proof.md"));
     assert.ok(g.disk_source_hashes["allowed-proof.md"]);

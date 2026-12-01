@@ -14,6 +14,8 @@
 //
 // Pure kernel: no fs / network / process / clock / random.
 
+import { renderResearchAnswer } from "./tui-formatter.js";
+
 export const RETURN_QUEST_SCREEN_SCHEMA = "bizra.dema.return_quest_screen.v0.1";
 export const RETURN_QUEST_TRUTH_LABEL = "RETURN_QUEST_LOCAL_READBACK";
 export const RETURN_QUEST_CONSENT_PREFIX = "GO: run";
@@ -230,7 +232,13 @@ export function buildReturnQuestScreen(ctx = {}) {
       basis: season.status === "VERIFIED" ? "season_head_verified_from_stored_bytes" : "not_verified",
     }),
     last_verified_receipt: receiptView(receipt),
-    ...(ctx.savedAnswer ? { saved_answer: ctx.savedAnswer } : {}),
+    ...(ctx.savedAnswer ? { saved_answer: Object.freeze({
+      ...ctx.savedAnswer,
+      ...(ctx.savedAnswer.ok ? {
+        source_refs: Object.freeze([...ctx.savedAnswer.source_refs]),
+        source_hashes: Object.freeze([...ctx.savedAnswer.source_hashes]),
+      } : {}),
+    }) } : {}),
     hold,
     primary_action,
     secondary_actions: Object.freeze([]),
@@ -296,8 +304,9 @@ export function renderReturnQuestScreen(model, opts = {}) {
   if (model?.saved_answer) {
     push("Saved research answer");
     if (model.saved_answer.ok) {
-      // Stored text is untrusted. Keep line breaks and let the terminal wrap naturally.
-      for (const line of model.saved_answer.answer.split("\n")) out.push(line.replace(/[\p{Cc}\p{Cf}]/gu, ""));
+      out.push(renderResearchAnswer(model.saved_answer.answer, width));
+      push("Source hashes recorded at save time");
+      for (const hash of model.saved_answer.source_hashes) out.push(renderResearchAnswer(hash, width));
     } else {
       push(`Unavailable: ${model.saved_answer.reason}`);
     }

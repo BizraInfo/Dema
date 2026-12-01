@@ -145,7 +145,7 @@ test("a selected Season reopens only its own verified Ask answer", async (t) => 
   assert.equal(open().saved_answer.answer, receipt.answer);
   assert.deepEqual(open().saved_answer.source_hashes, receipt.source_hashes);
   assert.equal(open().last_verified_receipt.state, "UNKNOWN");
-  assert.match(cliResult(home, "return"), /prove daily value for one human/);
+  assert.match(cliResult(home, "return").replace(/\s+/g, " "), /prove daily value for one human/);
   select("beta");
   assert.equal(open().saved_answer, undefined);
   select("alpha");
