@@ -259,6 +259,7 @@ export const CANONICAL_JSON_V1_REGISTERED_CONSUMERS = Object.freeze([
   // does not claim NODE0_CLOSED or invent 72h health.
   "packages/core/src/node0-endurance-chain.js",
   "apps/cli/src/commands/node0-run.js",
+  "packages/core/src/dema-snr-scorer.js",
   // scaffold:register-consumer (anchored insertion point — do not remove)
 ]);
 

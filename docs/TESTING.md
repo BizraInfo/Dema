@@ -114,6 +114,7 @@ reproduction.
 | `tests/bizra-estate-workflow.test.js` | Founder Estate bounded read-only intent classification, negation safety, metadata-only observation, evidence-bound reporting, and persistent/reopenable mission results. |
 | `tests/founder-pat-harness.test.js` | PAT seat receipts, structured claim classes, permitted evidence binding, and unsupported-claim quarantine. |
 | `tests/fate-effect-admission.test.js` | Deterministic FATE effect-admission policy, fail-closed protected-action checks, and pre-effect execution correspondence. |
+| `tests/dema-snr-scorer.test.js`        | DEMA-SNR-SCORER-1A (`packages/core/src/dema-snr-scorer.js` + `scripts/review/dema-snr-scorer-check.mjs`): Pure deterministic SNR amplification priority scorer (SNR x evidence x impact x reusability / risk with exponential staleness decay) and fail-closed evidence refusal. 10 tests. Wired into `npm run check`. |
 
 | Test file | Surface covered |
 | --- | --- |
@@ -883,6 +884,7 @@ node scripts/review/dema-trace-diagnostic-contract-check.mjs
 node scripts/review/drs-presence-reducer-check.mjs
 node scripts/review/drs-fixture-publisher-check.mjs
 node scripts/review/node0-fate-staged-effect-check.mjs
+node scripts/review/dema-snr-scorer-check.mjs
 node scripts/review/dema-capability-truth-registry-check.mjs
 node scripts/review/boundary-vocab-unification-check.mjs
 node scripts/review/dema-fde-dual-diagnostic-check.mjs
