@@ -77,6 +77,22 @@
       "evidence_test": "tests/dema-ask-h3h4.test.js"
     },
     {
+      "command": "mission",
+      "class": "network",
+      "owner": "apps/cli/src/commands/mission-inventory.js",
+      "mechanism": "loopback",
+      "evidence_test": "tests/mission-inventory-cli.test.js",
+      "note": "Mission inventory confines HTTP requests to the local runtime."
+    },
+    {
+      "command": "mission",
+      "class": "external_runtime",
+      "owner": "apps/cli/src/commands/mission-inventory.js",
+      "mechanism": "loopback",
+      "evidence_test": "tests/mission-inventory-cli.test.js",
+      "note": "Only exact interactive consent submits authorization. The adapter reads back the runtime-owned receipt."
+    },
+    {
       "command": "uninstall",
       "class": "key_wallet",
       "owner": "apps/cli/src/commands/uninstall.js",
