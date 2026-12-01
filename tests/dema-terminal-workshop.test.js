@@ -95,3 +95,63 @@ test("Workshop refuses a missing explicit Season argument instead of falling bac
   assert.match(report.hold.why, /season_id_required/);
   assert.equal(report.boundary.consent_granted, false);
 });
+
+test("a selected Season reopens only its own verified Ask answer", async (t) => {
+  const home = await isolatedHome(t);
+  const scope = join(home, "sources");
+  await mkdir(scope);
+  await writeFile(join(scope, "decision.md"), "Before inviting another node, prove daily value for one human.");
+  const { runAskCommand } = await import("../apps/cli/src/commands/ask.js");
+  const { DEMA_ASK_H3H4_GO_PHRASE } = await import("../packages/core/src/dema-ask-h3h4.js");
+  const { receipt, receiptPath } = await runAskCommand({
+    demaHome: home, scope, question: "What comes before another node?", consent: DEMA_ASK_H3H4_GO_PHRASE,
+  });
+  const git = (ref) => execFileSync("git", ["rev-parse", ref], {
+    cwd: fileURLToPath(new URL("../", import.meta.url)), encoding: "utf8",
+  }).trim();
+  for (const id of ["alpha", "beta"]) {
+    const saved = await saveSeasonState({ demaHome: home, state: {
+      season_id: id, mission_id: id, mission_phase: "IMPLEMENTATION", next_safe_action: "INSPECT",
+      saved_at: "2026-12-01T12:00:00Z",
+      repository_commit: git("HEAD"), repository_tree: git("HEAD^{tree}"),
+      completed_steps: [], must_not_repeat: [], pending_consent: [],
+    } });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+  }
+  const select = (id) => cliResult(home, "season", "select", "--season", id, "--json");
+  const open = () => JSON.parse(cliResult(home, "return", "--json"));
+  const pin = (...extra) => spawnSync(process.execPath, [cli, "ask", "pin", receipt.content_hash,
+    "--scope", scope, "--season", "alpha", ...extra], {
+    env: { ...process.env, DEMA_HOME: home }, encoding: "utf8", timeout: 10000,
+  });
+  const consent = ["--consent", `PIN ASK ${receipt.content_hash} TO SEASON alpha`];
+  select("beta");
+  assert.notEqual(pin(...consent).status, 0);
+  select("alpha");
+  assert.notEqual(pin().status, 0);
+  assert.equal(open().saved_answer, undefined);
+  const sourceFile = join(scope, "decision.md");
+  const original = await readFile(sourceFile);
+  await writeFile(sourceFile, "The citation bytes changed.");
+  assert.notEqual(pin(...consent).status, 0);
+  assert.equal(open().saved_answer, undefined);
+  await writeFile(sourceFile, original);
+
+  const result = pin(...consent);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const sequence = JSON.parse(result.stdout).state_sequence;
+  assert.equal(JSON.parse(pin(...consent).stdout).state_sequence, sequence);
+  cliResult(home, "season", "continue", "--season", "alpha", "--json");
+  assert.equal(open().saved_answer.answer, receipt.answer);
+  assert.deepEqual(open().saved_answer.source_hashes, receipt.source_hashes);
+  assert.equal(open().last_verified_receipt.state, "UNKNOWN");
+  assert.match(cliResult(home, "return"), /prove daily value for one human/);
+  select("beta");
+  assert.equal(open().saved_answer, undefined);
+  select("alpha");
+  await writeFile(join(home, "profile.json"), JSON.stringify({ memory_consent: "none" }));
+  assert.equal(open().saved_answer.answer, undefined);
+  await writeFile(join(home, "profile.json"), JSON.stringify({ memory_consent: "local" }));
+  await writeFile(receiptPath, "{}");
+  assert.equal(open().saved_answer.answer, undefined);
+});

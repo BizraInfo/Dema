@@ -230,6 +230,7 @@ export function buildReturnQuestScreen(ctx = {}) {
       basis: season.status === "VERIFIED" ? "season_head_verified_from_stored_bytes" : "not_verified",
     }),
     last_verified_receipt: receiptView(receipt),
+    ...(ctx.savedAnswer ? { saved_answer: ctx.savedAnswer } : {}),
     hold,
     primary_action,
     secondary_actions: Object.freeze([]),
@@ -292,6 +293,16 @@ export function renderReturnQuestScreen(model, opts = {}) {
   push(title);
   push("");
 
+  if (model?.saved_answer) {
+    push("Saved research answer");
+    if (model.saved_answer.ok) {
+      // Stored text is untrusted. Keep line breaks and let the terminal wrap naturally.
+      for (const line of model.saved_answer.answer.split("\n")) out.push(line.replace(/[\p{Cc}\p{Cf}]/gu, ""));
+    } else {
+      push(`Unavailable: ${model.saved_answer.reason}`);
+    }
+    push("");
+  }
   push(`Mission   ${model?.mission?.id ?? "none"}`);
   push(`Phase     ${model?.mission?.phase ?? "none"}`);
   push(`Receipt   ${model?.last_verified_receipt?.state === "VERIFIED" ? model.last_verified_receipt.hash : "UNKNOWN"}`);

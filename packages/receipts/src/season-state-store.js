@@ -281,7 +281,7 @@ export async function loadSeasonHead({ demaHome, seasonId } = {}) {
  * here — the seam has to be the module's own.
  */
 export async function saveSeasonState({
-  demaHome, state: input, ops = DEFAULT_STORE_OPS, hooks = {},
+  demaHome, state: input, ops = DEFAULT_STORE_OPS, hooks = {}, verifiedAskHash,
 } = {}) {
   const home = resolveDemaHome(demaHome);
   const seasonId = input?.season_id;
@@ -292,6 +292,10 @@ export async function saveSeasonState({
   if (!current.ok) return current;
   const prevState = current.outcome === "EMPTY" ? null : current.state;
 
+  // Generic checkpoint imports can preserve a pin but cannot introduce or replace it.
+  const askHash = verifiedAskHash ?? prevState?.saved_ask_hash;
+  if (input.saved_ask_hash !== undefined && input.saved_ask_hash !== askHash) return refuse("ask_pin_required");
+
   // 3. bind the new state to the previous state hash
   const nextSequence = prevState ? prevState.state_sequence + 1 : 1;
   if (input.state_sequence !== undefined && input.state_sequence !== nextSequence) {
@@ -301,6 +305,7 @@ export async function saveSeasonState({
   // 1+4. validate the contract and hash the semantic state
   const built = buildSeasonState({
     ...input,
+    ...(askHash !== undefined ? { saved_ask_hash: askHash } : {}),
     state_sequence: nextSequence,
     previous_state_hash: prevState ? prevState.state_hash : null,
   });

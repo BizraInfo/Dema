@@ -295,6 +295,7 @@ function emitAskResult(out) {
         wrote: out.wrote,
         receiptPath: out.receiptPath ?? null,
         answer: out.receipt?.answer ?? null,
+        content_hash: out.receipt?.content_hash ?? null,
         answer_hash: out.receipt?.answer_hash ?? null,
         source_refs: out.receipt?.source_refs ?? null,
         source_hashes: out.receipt?.source_hashes ?? null,
@@ -311,6 +312,18 @@ export async function cmd_ask(ctx) {
   const { argv } = ctx;
   // argv[0] === "ask"; subcommands start at argv[1]
   const sub = argv[1];
+
+  if (sub === "pin") {
+    const { pinSeasonAnswer } = await import("./ask-season.js");
+    const result = await pinSeasonAnswer({
+      hash: argv[2], demaHome: resolveDemaHome(argValue(argv, "--dema-home")),
+      seasonId: argValue(argv, "--season"), scope: argValue(argv, "--scope"),
+      consent: argValue(argv, "--consent"),
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
 
   if (sub === "verify") {
     const receiptPath = argv[2];

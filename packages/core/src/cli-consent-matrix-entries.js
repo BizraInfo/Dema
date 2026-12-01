@@ -289,7 +289,7 @@ export const CLI_CONSENT_MATRIX_ENTRIES = Object.freeze([
     "ask",
     ["content_read", "local_write", "network", "external_runtime"],
     "subcommand_gated",
-    "ADR-042 localhost LLM bridges (DEMA_OLLAMA_URL / DEMA_LM_STUDIO_URL / DEMA_LLAMACPP_URL); `dema ask` requires exact `GO: dema ask H3/H4 sanitizer-gated`; reads scoped text files, hard-gates via untrusted corpus sanitizer (ALLOWED-only into index/prompt), writes one truth-graph receipt under DEMA_HOME/ask; optional --invoke uses localhost LLM with separate model consent",
+    "ADR-042 localhost LLM bridges (DEMA_OLLAMA_URL / DEMA_LM_STUDIO_URL / DEMA_LLAMACPP_URL); `dema ask` requires exact `GO: dema ask H3/H4 sanitizer-gated`; reads scoped text files, hard-gates via untrusted corpus sanitizer (ALLOWED-only into index/prompt), writes one truth-graph receipt under DEMA_HOME/ask; ask pin binds a verified local Ask hash to the explicitly selected Season with separate hash- and Season-specific consent; optional --invoke uses localhost LLM with separate model consent",
     ["tests/dema-ask-h3h4.test.js"],
   ),
   row(

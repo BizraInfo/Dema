@@ -219,7 +219,13 @@ export async function cmd_return(ctx) {
     season_ids: candidates,
   } : observed;
 
+  let savedAnswer;
+  if (loaded.ok && loaded.state?.saved_ask_hash) {
+    const { readSeasonAnswer } = await import("./ask-season.js");
+    savedAnswer = await readSeasonAnswer(demaHome, loaded.state.saved_ask_hash);
+  }
   const model = buildReturnQuestScreen({
+    savedAnswer,
     continuation,
     receipt,
     pending_consent: continuation.pending_consent ?? [],

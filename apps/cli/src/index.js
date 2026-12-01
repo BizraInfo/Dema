@@ -232,6 +232,8 @@ Orientation:
   dema season save --season <id> --mission <id> --phase <PHASE> --next <ACTION> --repo-commit <sha40> --repo-tree <sha40> [--step <s>]... [--must-not-repeat <s>]... [--pending-consent none|<phrase>::<scope>]... [--from <state.json>] [--dema-home <path>] [--json]
                     Durably persist ONE bounded season checkpoint under DEMA_HOME:
                     content-addressed state + save receipt + atomically replaced HEAD.
+  dema ask pin <receipt-hash> --season <selected-id> --scope <original-folder> [--consent <phrase>]
+                    Save a verified research answer for Workshop. Omit consent to see the exact phrase.
   dema return [--season <id>] [--json]
                     Read-only Workshop: review a saved Season without resuming work
   dema season status [--season <id>] [--dema-home <path>] [--json]
