@@ -1,17 +1,18 @@
-// DEMA-STAND-1A — Morning Standing Receipt: composes injected local evidence
-// (git state summary, gate-log metadata, declared blockers) into a daily
-// first-user standing card with FDE lens buckets, exactly ONE next action, an
-// operator-declared drain metric, stale-proof detection, and an orbit warning.
+// DEMA-STAND-1A / SP-3 — Morning Standing Receipt & ACCM S3*->S3 Veto/Provenance/Quorum/Hysteresis.
 //
-// PREVIEW/COMPOSER ONLY — this kernel observes and classifies; it executes
-// nothing, infers no feelings (drain is declared, never inferred), and claims
-// no live autonomy. The boundary is all-false.
+// Composes injected local evidence (git state summary, gate-log metadata with
+// provenance binding, declared blockers) into a daily first-user standing card
+// with FDE lens buckets, SNR-backed S3* decay/veto, exactly ONE next action, an
+// operator-declared drain metric, stale-proof detection, orbit warning, and
+// pure ACCM quorum + hysteresis evaluators.
 //
-// Pure kernel: no fs / network / process / clock / random. All evidence —
-// including `observed_at_iso` and gate-log `age_hours` — is injected by the
-// read-only gatherer at the CLI boundary.
+// Pure kernel: no fs / network / process / clock / random.
 
 import { createHash } from "node:crypto";
+import {
+  scoreDemaSnrCandidate,
+  DEMA_SNR_SCORER_DEFAULT_TAU_HOURS,
+} from "./dema-snr-scorer.js";
 
 export const DEMA_STAND_SCHEMA = "bizra.dema.dema_stand.v0.1";
 export const DEMA_STAND_TRUTH_LABEL = "FIRST_USER_STANDING_LOCAL_ONLY";
@@ -25,6 +26,11 @@ export const DEMA_STAND_LENSES = Object.freeze([
 ]);
 export const DEMA_STAND_DRAIN_VALUES = Object.freeze(["less", "same", "more"]);
 export const DEMA_STAND_GATE_STATUSES = Object.freeze(["pass", "fail", "missing"]);
+export const DEMA_STAND_PROVENANCE_STATUSES = Object.freeze([
+  "verified",
+  "unattributed",
+  "mismatch",
+]);
 export const DEMA_STAND_COMMIT_KINDS = Object.freeze([
   "docs",
   "feat",
@@ -32,7 +38,7 @@ export const DEMA_STAND_COMMIT_KINDS = Object.freeze([
   "adr",
   "other",
 ]);
-export const DEMA_STAND_STALE_AGE_HOURS = 24;
+export const DEMA_STAND_STALE_AGE_HOURS = DEMA_SNR_SCORER_DEFAULT_TAU_HOURS;
 export const DEMA_STAND_ORBIT_DOCS_THRESHOLD = 3;
 
 function sha256(value) {
@@ -72,8 +78,6 @@ function isNonNegativeNumberOrNull(value) {
   );
 }
 
-// All-false boundary invariant. These keys mirror the capability-truth-registry
-// row boundary — keep them all false; flipping any one is an execution claim.
 export function demaStandBoundary() {
   return Object.freeze({
     execution_allowed: false,
@@ -100,6 +104,13 @@ function validateGate(gate, name, blocked_by) {
   }
   if (name === "test" && !isCountOrNull(gate.tests_total)) {
     blocked_by.push("test_gate_tests_total_invalid");
+  }
+  if (
+    gate.provenance_status !== undefined &&
+    gate.provenance_status !== null &&
+    !DEMA_STAND_PROVENANCE_STATUSES.includes(gate.provenance_status)
+  ) {
+    blocked_by.push(`${name}_gate_provenance_status_invalid`);
   }
 }
 
@@ -160,8 +171,6 @@ function validateInput(input, blocked_by) {
   }
 }
 
-// Fail-closed plan. Collect every reason the action is blocked; eligible only
-// when nothing blocks. Exact GO-phrase byte match — no fuzzy / partial consent.
 export function planDemaStand({ consent, input } = {}) {
   const blocked_by = [];
   if (consent !== DEMA_STAND_GO_PHRASE) {
@@ -176,6 +185,25 @@ export function planDemaStand({ consent, input } = {}) {
   });
 }
 
+function normalizeGate(gate, isTest) {
+  const out = {
+    status: gate.status,
+    ...(isTest ? { tests_total: gate.tests_total ?? null } : {}),
+    age_hours: gate.age_hours ?? null,
+    log_path: gate.log_path ?? null,
+  };
+  if (gate.provenance_status !== undefined && gate.provenance_status !== null) {
+    out.provenance_status = gate.provenance_status;
+  }
+  if (gate.git_head !== undefined && gate.git_head !== null) {
+    out.git_head = gate.git_head;
+  }
+  if (gate.tree_clean !== undefined && gate.tree_clean !== null) {
+    out.tree_clean = Boolean(gate.tree_clean);
+  }
+  return out;
+}
+
 function normalizeInput(input) {
   return {
     observed_at_iso: input.observed_at_iso,
@@ -186,17 +214,8 @@ function normalizeInput(input) {
       ahead: input.git.ahead ?? null,
     },
     gates: {
-      test: {
-        status: input.gates.test.status,
-        tests_total: input.gates.test.tests_total ?? null,
-        age_hours: input.gates.test.age_hours ?? null,
-        log_path: input.gates.test.log_path ?? null,
-      },
-      check: {
-        status: input.gates.check.status,
-        age_hours: input.gates.check.age_hours ?? null,
-        log_path: input.gates.check.log_path ?? null,
-      },
+      test: normalizeGate(input.gates.test, true),
+      check: normalizeGate(input.gates.check, false),
     },
     blockers: (input.blockers ?? []).map((b) => ({
       id: b.id,
@@ -211,20 +230,70 @@ function normalizeInput(input) {
   };
 }
 
+function isGateProvenanceMismatched(gate, git) {
+  if (gate.provenance_status === "mismatch") return true;
+  if (
+    isText(gate.git_head) &&
+    !git.head.startsWith(gate.git_head) &&
+    !gate.git_head.startsWith(git.head)
+  ) {
+    return true;
+  }
+  if (gate.tree_clean === true && git.dirty_files > 0) {
+    return true;
+  }
+  return false;
+}
+
 function deriveStanding(input) {
   const stale_reasons = [];
   const failing_gates = [];
   for (const name of ["test", "check"]) {
     const gate = input.gates[name];
-    if (gate.status === "missing") stale_reasons.push(`${name}_gate_log_missing`);
-    if (gate.status === "fail") failing_gates.push(name);
-    if (
-      gate.age_hours !== null &&
-      gate.age_hours > DEMA_STAND_STALE_AGE_HOURS
-    ) {
+    const isStaleAge =
+      gate.age_hours !== null && gate.age_hours > DEMA_STAND_STALE_AGE_HOURS;
+    const isMismatch = isGateProvenanceMismatched(gate, input.git);
+
+    if (gate.status === "missing") {
+      stale_reasons.push(`${name}_gate_log_missing`);
+    }
+    if (isStaleAge) {
       stale_reasons.push(
         `${name}_gate_log_older_than_${DEMA_STAND_STALE_AGE_HOURS}h`,
       );
+    }
+    if (isMismatch) {
+      stale_reasons.push(`${name}_gate_provenance_mismatch`);
+    } else if (
+      gate.provenance_status === "unattributed" &&
+      input.git.dirty_files > 0
+    ) {
+      stale_reasons.push(`${name}_gate_provenance_unattributed_on_dirty_tree`);
+    }
+
+    // S3* -> S3 Veto law: a gate failure from a stale (>24h) or provenance-mismatched
+    // log is decayed/unattributed evidence. It triggers stale_proof (re-verify) and
+    // is vetoed from masquerading as a current verified gate failure.
+    if (gate.status === "fail") {
+      const scored = scoreDemaSnrCandidate(
+        {
+          id: `gate_${name}`,
+          label: `Gate ${name}`,
+          snr: 5,
+          evidence_confidence: isMismatch ? 1 : 5,
+          human_impact: 5,
+          reusability: 4,
+          risk: 1,
+          age_hours: gate.age_hours ?? 0,
+          evidence_refs: [gate.log_path ?? `gate:${name}`],
+        },
+        { tau_hours: DEMA_STAND_STALE_AGE_HOURS },
+      );
+      if (!scored.stale && !isMismatch) {
+        failing_gates.push(name);
+      } else {
+        stale_reasons.push(`${name}_gate_fail_stale_vetoed`);
+      }
     }
   }
   return {
@@ -235,11 +304,23 @@ function deriveStanding(input) {
   };
 }
 
-function deriveFde(blockers) {
+// No fde.lens: "CLEAR" moral hazard when failing_gates > 0 or stale_proof === true.
+function deriveFde(blockers, standing) {
   const buckets = { INWARD: [], OUTWARD: [], AUTHORITY: [], ECONOMIC: [] };
   for (const b of blockers) buckets[b.lens].push({ id: b.id, label: b.label });
   const present = DEMA_STAND_LENSES.filter((l) => buckets[l].length > 0);
-  const lens = present.length === 0 ? "CLEAR" : present.length === 1 ? present[0] : "MIXED";
+  const hasInwardProofDefect =
+    Boolean(standing) &&
+    (standing.failing_gates.length > 0 || standing.stale_proof === true);
+  let lens;
+  if (present.length === 0) {
+    lens = hasInwardProofDefect ? "INWARD" : "CLEAR";
+  } else if (present.length === 1) {
+    lens =
+      hasInwardProofDefect && present[0] !== "INWARD" ? "MIXED" : present[0];
+  } else {
+    lens = "MIXED";
+  }
   return {
     lens,
     inward: buckets.INWARD,
@@ -249,9 +330,6 @@ function deriveFde(blockers) {
   };
 }
 
-// Exactly ONE next action — a deterministic priority ladder, first match wins:
-// proof integrity (failing gates) → local hygiene (dirty tree) → stale proof →
-// AUTHORITY → OUTWARD → INWARD → ECONOMIC (always no-mint) → all-clear.
 function deriveNextAction(input, standing, fde) {
   if (standing.failing_gates.length > 0) {
     return {
@@ -318,8 +396,6 @@ function deriveNextAction(input, standing, fde) {
   };
 }
 
-// Orbit = motion without closure: 3+ consecutive docs-only commits while
-// declared blockers stay open (docs grow, gates do not close).
 function deriveOrbit(input, fde) {
   const commits = input.recent_commits;
   const docs = commits.filter((c) => c.kind === "docs").length;
@@ -337,8 +413,6 @@ function deriveOrbit(input, fde) {
   };
 }
 
-// Canonical, content-addressed payload. Carries the RAW evidence (`input`)
-// plus every derived block, so verify can re-derive the whole body from raw.
 export function buildDemaStandPayload(rawInput) {
   const blocked_by = [];
   validateInput(rawInput, blocked_by);
@@ -353,7 +427,7 @@ export function buildDemaStandPayload(rawInput) {
   }
   const input = normalizeInput(rawInput);
   const standing = deriveStanding(input);
-  const fde = deriveFde(input.blockers);
+  const fde = deriveFde(input.blockers, standing);
   const next_action = deriveNextAction(input, standing, fde);
   const orbit = deriveOrbit(input, fde);
   const body = {
@@ -385,13 +459,6 @@ export function buildDemaStandPayload(rawInput) {
   return Object.freeze({ ...body, content_hash });
 }
 
-// Body-bound re-derivation verifier: recompute the hash over the body minus its
-// hash field, then REBUILD the whole payload from the embedded raw input and
-// require hash equality — so hand-editing any derived field (next_action, fde,
-// orbit, standing, drain) is caught even if the outer hash was recomputed.
-// Known limit (documented, not defended): tampering with the RAW input and
-// recomputing is internally consistent; catching that needs an independent
-// anchor (signature / externally measured state hash).
 export function verifyDemaStand(payload) {
   const reject = (reason_code) =>
     Object.freeze({ ok: false, reason_code, schema: DEMA_STAND_SCHEMA });
@@ -431,7 +498,114 @@ export function verifyDemaStand(payload) {
   });
 }
 
-// Orchestrator the review gate consumes: plan -> build -> verify -> tamper-reject.
+// ACCM Bee-Hive Quorum Gate: requires >= min_quorum valid, distinct standing
+// receipts agreeing on (git.head, next_action.id) before promoting a consensus action.
+export function evaluateAccmQuorum({ receipts, min_quorum = 2 } = {}) {
+  const blocked_by = [];
+  if (!Number.isInteger(min_quorum) || min_quorum < 1) {
+    blocked_by.push("min_quorum_invalid");
+  }
+  if (!Array.isArray(receipts) || receipts.length === 0) {
+    blocked_by.push("receipts_non_empty_array_required");
+    return Object.freeze({
+      promoted: false,
+      quorum_count: 0,
+      min_quorum,
+      consensus_action_id: null,
+      consensus_git_head: null,
+      blocked_by: Object.freeze(blocked_by),
+    });
+  }
+  const distinctValid = new Map();
+  receipts.forEach((r, idx) => {
+    const v = verifyDemaStand(r);
+    if (!v.ok) {
+      blocked_by.push(`receipt_${idx}_invalid:${v.reason_code}`);
+      return;
+    }
+    if (!distinctValid.has(r.content_hash)) {
+      distinctValid.set(r.content_hash, r);
+    }
+  });
+  const validList = [...distinctValid.values()];
+  if (validList.length < min_quorum) {
+    blocked_by.push("quorum_not_met");
+  }
+  const actionIds = new Set(validList.map((r) => r.next_action.id));
+  const heads = new Set(validList.map((r) => r.input.git.head));
+  if (actionIds.size > 1) {
+    blocked_by.push("quorum_action_disagreement");
+  }
+  if (heads.size > 1) {
+    blocked_by.push("quorum_git_head_disagreement");
+  }
+  const promoted = blocked_by.length === 0;
+  return Object.freeze({
+    promoted,
+    quorum_count: validList.length,
+    min_quorum,
+    consensus_action_id: promoted ? validList[0].next_action.id : null,
+    consensus_git_head: promoted ? validList[0].input.git.head : null,
+    blocked_by: Object.freeze(blocked_by),
+  });
+}
+
+function evidenceStateFingerprint(payload) {
+  const inp = payload.input;
+  return sha256(
+    stableStringify({
+      git: inp.git,
+      gates: {
+        test: {
+          status: inp.gates.test.status,
+          tests_total: inp.gates.test.tests_total,
+          log_path: inp.gates.test.log_path,
+          provenance_status: inp.gates.test.provenance_status ?? null,
+        },
+        check: {
+          status: inp.gates.check.status,
+          log_path: inp.gates.check.log_path,
+          provenance_status: inp.gates.check.provenance_status ?? null,
+        },
+      },
+      blockers: inp.blockers,
+      standing: payload.standing,
+    }),
+  );
+}
+
+// ACCM Hysteresis Gate: suppresses repeating the identical next_action across
+// consecutive cycles when the underlying evidence state fingerprint has not changed.
+export function evaluateAccmHysteresis({ previous_receipt, current_payload } = {}) {
+  const prevVerdict = verifyDemaStand(previous_receipt);
+  const currVerdict = verifyDemaStand(current_payload);
+  if (!prevVerdict.ok || !currVerdict.ok) {
+    return Object.freeze({
+      ok: false,
+      repeat_suppressed: false,
+      state_changed: null,
+      reason: "invalid_receipt_or_payload",
+    });
+  }
+  const prevFp = evidenceStateFingerprint(previous_receipt);
+  const currFp = evidenceStateFingerprint(current_payload);
+  const state_changed = prevFp !== currFp;
+  const sameAction =
+    previous_receipt.next_action.id === current_payload.next_action.id;
+  const repeat_suppressed = sameAction && !state_changed;
+  return Object.freeze({
+    ok: true,
+    repeat_suppressed,
+    state_changed,
+    previous_state_fingerprint: `sha256:${prevFp}`,
+    current_state_fingerprint: `sha256:${currFp}`,
+    next_action_id: current_payload.next_action.id,
+    reason: repeat_suppressed
+      ? "identical_next_action_without_new_evidence"
+      : "admissible_transition",
+  });
+}
+
 export function runDemaStand({ consent, input } = {}) {
   const boundary = demaStandBoundary();
   const plan = planDemaStand({ consent, input });
