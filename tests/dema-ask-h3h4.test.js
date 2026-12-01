@@ -181,10 +181,11 @@ test("llm_invoke path with injected fetch: secret still absent from prompt", asy
       statusText: "OK",
       json: async () => ({
         response: `From allowed-proof.md: ${allowedText}`,
+        model_digest: "sha256:cb959cfd71d7",
       }),
     };
   };
-  const model = "llama3.2";
+  const model = "bizra-companion:latest";
   const result = await runDemaAskH3H4({
     consent: GO,
     input: { question: "How does Dema bind answers?", docs, consent_scope: "test" },
@@ -201,6 +202,8 @@ test("llm_invoke path with injected fetch: secret still absent from prompt", asy
   assert.ok(!result.receipt.answer.includes(PLANTED));
   assert.equal(result.receipt.answer_mode, "llm_invoke");
   assert.equal(result.receipt.boundary.model_invocation_performed, true);
+  assert.equal(result.receipt.llm_meta.model, "bizra-companion:latest");
+  assert.equal(result.receipt.llm_meta.model_digest, "sha256:cb959cfd71d7");
   const leak = assertPlantedSecretsAbsent({
     prompt: result.receipt.prompt,
     answer: result.receipt.answer,

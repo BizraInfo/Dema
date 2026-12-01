@@ -366,11 +366,17 @@ export async function runDemaAskH3H4({
     const modelSafe = typeof model === "string" ? model : "";
     // invokeLocalLLM returns response_text_preview only — capture full body via wrap.
     let capturedResponse = null;
+    let capturedDigest = null;
     const baseFetch = typeof fetchImpl === "function" ? fetchImpl : globalThis.fetch;
     const wrappingFetch = async (...args) => {
       const res = await baseFetch(...args);
       const raw = typeof res?.json === "function" ? await res.json() : null;
       if (raw && typeof raw.response === "string") capturedResponse = raw.response;
+      if (raw && typeof raw.model_digest === "string" && raw.model_digest.trim()) {
+        capturedDigest = raw.model_digest.trim();
+      } else if (raw && typeof raw.digest === "string" && raw.digest.trim()) {
+        capturedDigest = raw.digest.trim();
+      }
       return {
         ok: Boolean(res?.ok),
         status: res?.status ?? 0,
@@ -393,6 +399,7 @@ export async function runDemaAskH3H4({
       invocation_status: result?.invocation_status ?? null,
       error_reason: result?.error_reason ?? null,
       model: modelSafe,
+      ...(capturedDigest ? { model_digest: capturedDigest } : {}),
     };
     if (result?.invocation_status !== "completed" || typeof capturedResponse !== "string") {
       return Object.freeze({

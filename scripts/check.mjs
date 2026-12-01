@@ -145,6 +145,7 @@ export const commands = [
   ["node", ["scripts/review/meta-gate-check.mjs"]],
   ["node", ["scripts/review/non-generic-vocabulary-check.mjs"]],
   ["node", ["scripts/review/review-gate-wiring-check.mjs"]],
+  ["node", ["scripts/review/dema-gate-slo-check.mjs"]],
   ["node", ["scripts/review/dema-capability-truth-registry-check.mjs"]],
   ["node", ["scripts/review/boundary-vocab-unification-check.mjs"]],
   ["node", ["scripts/review/dema-fde-dual-diagnostic-check.mjs"]],
