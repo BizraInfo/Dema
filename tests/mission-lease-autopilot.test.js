@@ -455,7 +455,7 @@ test("C1 contenders share one journal debit and busy is distinct from exhausted 
   const outcomes = await Promise.all(ids.map((id) => asyncNode(process.execPath,
     ["--input-type=module", "-e", issue, f.state, f.card.lease_id, id, startingHead])
     .then(({ stdout }) => JSON.parse(stdout))));
-  assert.equal(outcomes.filter(({ ok }) => ok).length, 1);
+  assert.equal(outcomes.filter(({ ok }) => ok).length, 1, JSON.stringify(outcomes));
   const loser = outcomes.findIndex(({ ok }) => !ok);
   assert.ok(["journal_lock_busy", "journal_head_conflict"].includes(outcomes[loser].blocked_by[0]));
   const { record } = readMissionLease(f.state, f.card.lease_id);

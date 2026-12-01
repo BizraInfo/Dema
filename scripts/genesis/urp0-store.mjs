@@ -132,8 +132,8 @@ function readJournalLockEntry(path) {
       start_token: typeof entry.start_token === "string" ? entry.start_token : null,
       created_mono_ns: BigInt(entry.created_mono_ns),
     });
-  } catch {
-    return null;
+  } catch (error) {
+    return error?.code === "ENOENT" ? undefined : null;
   }
 }
 
@@ -155,31 +155,21 @@ function acquireJournalLock(stateRootDir) {
   const token = randomUUID();
   const createdMonoNs = process.hrtime.bigint();
   const path = join(lockDir, `lock-${createdMonoNs}-${process.pid}-${token}.json`);
-  try {
-    const fd = openSync(path, FS_CONSTANTS.O_WRONLY | FS_CONSTANTS.O_CREAT | FS_CONSTANTS.O_EXCL, 0o600);
-    try {
-      writeFileSync(fd, `${JSON.stringify({
-        pid: process.pid,
-        token,
-        start_token: processStartToken(process.pid),
-        created_mono_ns: createdMonoNs.toString(),
-      })}\n`);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    writeLog.push(path);
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-    return null;
-  }
+  // Publish a complete intent before another contender can enumerate it.
+  atomicWrite(path, `${JSON.stringify({
+    pid: process.pid,
+    token,
+    start_token: processStartToken(process.pid),
+    created_mono_ns: createdMonoNs.toString(),
+  })}\n`);
 
   try {
     const liveEntries = [];
     for (const name of readdirSync(lockDir)) {
       if (!JOURNAL_LOCK_ENTRY_RE.test(name)) continue;
       const entry = readJournalLockEntry(join(lockDir, name));
-      if (!entry) {
+      if (entry === undefined) continue;
+      if (entry === null) {
         releaseJournalLock({ path, token });
         return null;
       }
