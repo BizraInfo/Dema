@@ -449,3 +449,136 @@ test("an unreadable folder is explained as incomplete and cannot report command 
     assert.deepEqual(readdirSync(fixture), []);
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
+
+test("companion home displays sigil, single-key quest menu, and honest mission HUD within 80x24", () => {
+  const fresh = renderFirstLookHome(buildFirstLookHome(context()), { compact: true, noColor: true, width: 80 });
+  assert.match(fresh, /◆ DEMA/);
+  assert.match(fresh, /\[1\].*Count a folder/i);
+  assert.match(fresh, /\[2\].*Ask your files/i);
+  assert.match(fresh, /\[3\].*Return/i);
+  assert.match(fresh, /\[4\].*(?:Check readiness|Doctor)/i);
+  assert.match(fresh, /\[5\].*(?:View receipts|Receipts)/i);
+  assert.match(fresh, /\[q\] quiet/);
+  assert.match(fresh, /\[\?\]/);
+  assert.match(fresh, /Mission executed: unknown/i);
+  assert.ok(fresh.split("\n").length <= 24, fresh);
+  assert.ok(fresh.split("\n").every(line => Array.from(line).length <= 80), fresh);
+});
+
+async function wideComposerFixture(t, { columns = 80, registeredCommands } = {}) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  input.isRaw = false;
+  input.setRawMode = (value) => { input.isRaw = value; };
+  output.columns = columns;
+  const calls = [];
+  let text = "";
+  output.on("data", (chunk) => { text += chunk.toString(); });
+  const done = runShell({ input, output, inputMode: "composer", noBanner: true,
+    installSigintHandler: false, registeredCommands,
+    homeProvider: async () => "Home",
+    dispatchCommand: async (argv) => { calls.push({ argv, raw: input.isRaw }); },
+  });
+  t.after(async () => { input.end(); await done; });
+  const send = async (value, waitMs = 10) => {
+    input.write(value);
+    await new Promise(resolve => setTimeout(resolve, waitMs));
+  };
+  return { send, calls, text: () => text, input, done };
+}
+
+test("composer bare Esc cancels typing, review, edit, folder, and ask without crashing", async (t) => {
+  const x = await wideComposerFixture(t);
+  await x.send("partial draft");
+  await x.send("\x1b", 45);
+  assert.doesNotMatch(x.text(), /unsupported_composer_escape/);
+  assert.deepEqual(x.calls, []);
+  await x.send("Help me plan a week\r");
+  assert.match(x.text(), /\[Enter\] confirm/);
+  await x.send("\x1b", 45);
+  assert.match(x.text(), /nothing was routed/i);
+  assert.deepEqual(x.calls, []);
+  await x.send("Help me keep original\r");
+  await x.send("e\r");
+  assert.match(x.text(), /edit>/);
+  await x.send("discarded edit\r");
+  await x.send("\x1b", 45);
+  assert.match(x.text(), /original draft is unchanged/i);
+  await x.send("\r");
+  assert.deepEqual(x.calls, [{ argv: ["mission", "draft", "Help me keep original"], raw: false }]);
+  await x.send("1\r");
+  assert.match(x.text(), /Which folder/);
+  await x.send("\x1b", 45);
+  await x.send("2\r");
+  assert.match(x.text(), /ask your local files/i);
+  await x.send("\x1b", 45);
+  assert.equal(x.calls.length, 1);
+  await x.send("q\r");
+  await x.done;
+  assert.equal(x.input.isRaw, false);
+});
+
+test("composer review supports keyboard-native Enter, d, e, c while keeping framed paste untrusted", async (t) => {
+  const x = await wideComposerFixture(t, { columns: 80 });
+  await x.send("Help me plan a reading schedule\r");
+  // Framed paste of "y" or empty line must NEVER confirm the draft.
+  await x.send("\x1b[200~y\x1b[201~\r");
+  assert.deepEqual(x.calls, []);
+  await x.send("c\r");
+  assert.deepEqual(x.calls, []);
+  await x.send("Help me plan a focused week\r");
+  await x.send("d\r");
+  assert.match(x.text(), /sha256:[0-9a-f]{64}/);
+  assert.deepEqual(x.calls, []);
+  await x.send("\r");
+  assert.deepEqual(x.calls, [{ argv: ["mission", "draft", "Help me plan a focused week"], raw: false }]);
+  const plainLines = x.text().replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b[78]/g, "").split(/\r?\n/);
+  for (const line of plainLines) {
+    assert.ok(Array.from(line).length <= 80, `line exceeded 80 cols (${Array.from(line).length}): ${line}`);
+  }
+  await x.send("q\r");
+  await x.done;
+});
+
+test("composer supports single-key quest actions 1-5, calm q exit, and ? fuzzy command search", async (t) => {
+  const x = await wideComposerFixture(t, {
+    columns: 80,
+    registeredCommands: [
+      { command: "doctor", description: "validate readiness and consent gate" },
+      { command: "receipts", description: "list or show local receipts" },
+      { command: "return", description: "reopen your Season continuation" },
+    ],
+  });
+  await x.send("?\r");
+  assert.match(x.text(), /Keybinds & commands/i);
+  await x.send("? doc\r");
+  assert.match(x.text(), /doctor.*validate readiness/i);
+  await x.send("? dcr\r");
+  assert.match(x.text(), /doctor.*validate readiness/i);
+  assert.deepEqual(x.calls, []);
+  await x.send("? zzznone\r");
+  assert.match(x.text(), /No commands matched/i);
+  await x.send("1\r");
+  await x.send("/tmp/demo-notes\r");
+  assert.deepEqual(x.calls, []);
+  await x.send("\r");
+  assert.deepEqual(x.calls[0], { argv: ["library", "census", "--root", "/tmp/demo-notes"], raw: false });
+  await x.send("2\r");
+  await x.send("bad\u202equestion\r");
+  assert.match(x.text(), /plain-text question/i);
+  await x.send("What did I decide yesterday?\r");
+  assert.equal(x.calls.length, 1);
+  await x.send("\r");
+  assert.deepEqual(x.calls[1], { argv: ["ask", "--guided", "--question", "What did I decide yesterday?"], raw: false });
+  await x.send("3\r");
+  assert.deepEqual(x.calls[2], { argv: ["return"], raw: false });
+  await x.send("4\r");
+  assert.deepEqual(x.calls[3], { argv: ["doctor"], raw: false });
+  await x.send("5\r");
+  assert.deepEqual(x.calls[4], { argv: ["receipts"], raw: false });
+  await x.send("q\r");
+  await x.done;
+  assert.match(x.text(), /DEMA: quiet it is\. The estate is on disk; I keep nothing else\./);
+  assert.equal(x.input.isRaw, false);
+});

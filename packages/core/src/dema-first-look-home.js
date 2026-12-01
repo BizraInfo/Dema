@@ -838,21 +838,29 @@ function renderCompanionHome(envelope, options) {
   const lines = [];
   const add = (text = "", paint = Theme.text) => {
     const safe = String(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ch => `\\u{${ch.codePointAt(0).toString(16)}}`);
-    for (const line of wrapTerminalText(safe, width)) lines.push(paint(line, style));
+    for (const row of wrapTerminalText(safe, width)) {
+      const chars = Array.from(row);
+      if (chars.length <= width) {
+        lines.push(paint(row, style));
+      } else {
+        for (let i = 0; i < chars.length; i += width) {
+          lines.push(paint(chars.slice(i, i + width).join(""), style));
+        }
+      }
+    }
   };
-  add("DEMA  /  BIZRA", Theme.title);
+  const sigil = options.termDumb ? "*" : "◆";
+  add(`${sigil} DEMA  /  BIZRA · Node0 Companion`, Theme.title);
   add((options.termDumb ? "-" : "─").repeat(Math.min(width, 52)), Theme.muted);
   add(envelope.greeting.text);
-  add();
-  add("What would help you today?", Theme.title);
-  add("Describe a goal. I'll draft it for review.");
   const continuation = envelope.continuation;
-  if (continuation?.status !== "VERIFIED") add('Try: "Help me organize my research"', Theme.muted);
+  if (continuation?.status !== "VERIFIED") {
+    add("one human · one node · receipts, not feelings", Theme.muted);
+  }
   add();
   if (continuation?.status === "VERIFIED") {
     add("Your journey", Theme.title);
-    add("Season: " + continuation.season_id);
-    add(continuation.mission_id);
+    add(`Season: ${continuation.season_id} · ${continuation.mission_id}`);
     add("Next: " + continuation.next_safe_action);
     add(`Pending consent: ${continuation.pending_consent_count} (not granted)`, Theme.muted);
     if (continuation.last_recall_reference) {
@@ -871,21 +879,29 @@ function renderCompanionHome(envelope, options) {
     add(envelope.recommended_next_step);
     add();
   }
-  add("Count files in a folder");
+  add("What would help you today?", Theme.title);
+  add("  [1] Count a folder · [2] Ask your files", Theme.highlight);
   add("  explore /absolute/folder", Theme.muted);
-  add("Check readiness: doctor · Personalize anytime: setup");
+  if (continuation?.status === "VERIFIED") {
+    add("  [3] Return · [4] Doctor · [5] Receipts · [q] quiet · [?] keys", Theme.text);
+  } else {
+    add("  [3] Return · [4] Check readiness (doctor) · setup", Theme.text);
+    add("  [5] View receipts · [q] quiet · [?] keys & search", Theme.text);
+    add("Describe any goal — I'll draft it for review.", Theme.muted);
+    add('Try: "Help me organize my research"', Theme.muted);
+  }
   add();
   const runtime = envelope.runtime_observation;
   if (runtime.status === "OBSERVED") {
-    add("Runtime report: " + runtime.truth_label, Theme.muted);
+    add("HUD: Runtime report " + runtime.truth_label, Theme.muted);
     add(`Policy: ${runtime.policy_status} · ${runtime.model_binding?.provider_observed ? "provider observed" : "model not checked"}`, Theme.warning);
     if (runtime.build?.source_parity === "MISMATCH") add("Runtime source: MISMATCH", Theme.error);
   } else if (runtime.reason === "runtime_response_too_large") {
-    add("Runtime response exceeded the safe limit.", Theme.warning);
+    add("HUD: Runtime response exceeded the safe limit.", Theme.warning);
   } else {
-    add("Runtime not observed · model not checked", Theme.muted);
+    add("HUD: Runtime not observed · model not checked", Theme.muted);
   }
-  add("Preview-only. Actions need your consent.", Theme.muted);
+  add("Mission executed: unknown · Preview-only. Actions need your consent.", Theme.muted);
   add("return · home --details · receipts · ? help", Theme.muted);
   return lines.join("\n");
 }

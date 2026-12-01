@@ -16,9 +16,92 @@ import { routeChatInput, SHELL_REGISTERED_COMMANDS } from "./chat-router.js";
 import { buildChatBanner } from "./chat-banner.js";
 import { readOperatorPreferredName } from "./operator-profile.js";
 import { createSpinner } from "./spinner.js";
+import { wrapTerminalText } from "./tui-formatter.js";
 
 const PROMPT = "dema> ";
 const MAX_INTENTION_BYTES = 10_240;
+const QUIET_GOODBYE = "DEMA: quiet it is. The estate is on disk; I keep nothing else.";
+
+function shellWidth(output) {
+  return Math.max(40, Math.min(100, Math.floor(Number(output?.columns)) || 78));
+}
+
+function wrapShellBlock(text, width) {
+  return String(text)
+    .split("\n")
+    .flatMap((line) => {
+      if (!line) return [""];
+      const indent = line.match(/^(\s+)/)?.[1] ?? "";
+      const body = line.slice(indent.length);
+      const innerWidth = Math.max(16, width - indent.length);
+      return wrapTerminalText(body, innerWidth).flatMap((row) => {
+        const full = indent + row;
+        const chars = Array.from(full);
+        if (chars.length <= width) return [full];
+        const parts = [];
+        for (let i = 0; i < chars.length; i += width) {
+          parts.push(chars.slice(i, i + width).join(""));
+        }
+        return parts;
+      });
+    })
+    .join("\n");
+}
+
+function writeWrapped(output, text, width) {
+  output.write(wrapShellBlock(text, width) + "\n");
+}
+
+function fuzzyScore(query, target) {
+  const q = query.toLowerCase();
+  const t = target.toLowerCase();
+  if (!q) return 1;
+  if (t === q) return 100;
+  if (t.startsWith(q)) return 80;
+  const idx = t.indexOf(q);
+  if (idx >= 0) return 60 - Math.min(20, idx);
+  let qi = 0;
+  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+    if (t[ti] === q[qi]) qi++;
+  }
+  return qi === q.length ? 30 : 0;
+}
+
+function renderKeyOverlay(registeredCommands, query, width) {
+  const list = Array.isArray(registeredCommands) ? registeredCommands : [];
+  if (!query) {
+    return [
+      "Keybinds & commands (type ? <query> to search)",
+      "  [1] Count a folder   [2] Ask your files   [3] Return",
+      "  [4] Check readiness  [5] View receipts    [q] Quiet (exit)",
+      "  [Enter] Confirm      [e] Edit  [d] Details  [Esc] Cancel",
+      "  [Ctrl+C] Cancel line [Ctrl+D] Leave       [?] Keys & search",
+      `Commands indexed: ${list.length} · try: ? doctor · ? mission · ? season`,
+    ].join("\n");
+  }
+  const safeQuery = escapeTerminalText(query);
+  const scored = list
+    .map((entry) => {
+      const cmd = String(entry?.command ?? "");
+      const desc = String(entry?.description ?? "");
+      const score = Math.max(fuzzyScore(query, cmd) * 2, fuzzyScore(query, desc));
+      return { cmd, desc, score };
+    })
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.cmd.localeCompare(b.cmd))
+    .slice(0, 10);
+  if (scored.length === 0) {
+    return `No commands matched "${safeQuery}". Type ? for keys or help for the full list.`;
+  }
+  const pad = Math.min(18, Math.max(8, ...scored.map((s) => s.cmd.length)) + 2);
+  const rows = scored.map(({ cmd, desc }) => {
+    const prefix = `  ${cmd.padEnd(pad)}`;
+    const avail = Math.max(12, width - prefix.length);
+    const trimmed = desc.length > avail ? desc.slice(0, avail - 1) + "…" : desc;
+    return `${prefix}${trimmed}`;
+  });
+  return [`Command search: "${safeQuery}" (${scored.length} shown)`, ...rows].join("\n");
+}
 
 export function resolveShellInputMode({ requested, input, output, term } = {}) {
   if (requested === "literal" || requested === "composer") return requested;
@@ -157,9 +240,16 @@ export async function runShell({
 
   const composing = inputMode === "composer" && isTTY && typeof input.setRawMode === "function" &&
     !input.readableEncoding && process.env.TERM !== "dumb";
-  if (inputMode === "composer") output.write(composing
-    ? "Composer: Enter reviews · Ctrl+C cancels · Ctrl+D leaves.\nArrows edit. Pasted text stays in your draft.\n"
-    : "Composer unavailable; using the literal input review.\n");
+  const currentWidth = () => shellWidth(output);
+  if (inputMode === "composer") {
+    writeWrapped(
+      output,
+      composing
+        ? "Composer: Enter reviews · Esc cancels · Ctrl+D leaves.\nArrows edit. Pasted text stays in your draft."
+        : "Composer unavailable; using the literal input review.",
+      currentWidth(),
+    );
+  }
   const rl = composing ? createComposer(input, output) : createInterface({ input, output, prompt: PROMPT, terminal: false });
   const utf8Validator = new TextDecoder("utf-8", { fatal: true });
   let invalidUtf8Input = false;
@@ -277,15 +367,43 @@ export async function runShell({
       intentState = "REVIEW";
       reviewedDigest = draftDigest(intentionDraft);
       confirmationToken = randomBytes(16).toString("hex");
-      output.write("\n" + message + "\n--- intention draft ---\n");
-      output.write(escapeTerminalText(intentionDraft) + "\n");
-      output.write("--- end draft ---\n");
-      output.write(`Draft binding: sha256:${reviewedDigest}\n`);
-      output.write(`Actions: submit ${confirmationToken}\n`);
-      output.write(`Edit: edit ${confirmationToken}\nCancel: cancel ${confirmationToken}\nDetails: show ${confirmationToken}\n`);
-      output.write("This sends your request only. Action consent stays separate.\n");
+      const width = currentWidth();
+      if (composing) {
+        const boxWidth = Math.min(width, 76);
+        const inner = Math.max(16, boxWidth - 4);
+        const headerLabel = "─ Review intention ";
+        const topFill = Math.max(1, boxWidth - 2 - headerLabel.length);
+        const top = `┌${headerLabel}${"─".repeat(topFill)}┐`;
+        const bottom = `└${"─".repeat(Math.max(1, boxWidth - 2))}┘`;
+        const draftBody = escapeTerminalText(intentionDraft).replace(/\n$/, "");
+        const bodyLines = wrapShellBlock(draftBody, inner).split("\n").map((row) => {
+          const pad = Math.max(0, inner - Array.from(row).length);
+          return `│ ${row}${" ".repeat(pad)} │`;
+        });
+        output.write("\n");
+        writeWrapped(output, message, width);
+        output.write([top, ...bodyLines, bottom].join("\n") + "\n");
+        writeWrapped(output, "[Enter] confirm · [e] edit · [d] details · [Esc] cancel", width);
+        output.write(`Actions: submit ${confirmationToken}\n`);
+        writeWrapped(output, "This sends your request only. Action consent stays separate.", width);
+      } else {
+        output.write("\n" + message + "\n--- intention draft ---\n");
+        output.write(escapeTerminalText(intentionDraft) + "\n");
+        output.write("--- end draft ---\n");
+        output.write(`Draft binding: sha256:${reviewedDigest}\n`);
+        output.write(`Actions: submit ${confirmationToken}\n`);
+        output.write(`Edit: edit ${confirmationToken}\nCancel: cancel ${confirmationToken}\nDetails: show ${confirmationToken}\n`);
+        output.write("This sends your request only. Action consent stays separate.\n");
+      }
       rl.setPrompt("review> ");
       promptIfOpen();
+    };
+
+    const showDraftDetails = () => {
+      const width = currentWidth();
+      writeWrapped(output, "Draft binding (SHA-256):", width);
+      writeWrapped(output, `  sha256:${reviewedDigest}`, width);
+      writeWrapped(output, `Scripted: submit/edit/cancel/show ${confirmationToken}`, width);
     };
 
     async function runCommand(argv) {
@@ -312,7 +430,17 @@ export async function runShell({
         rl.close();
         return;
       }
-      if (line.trim() === "help" || (homeProvider && line.trim() === "?")) {
+      if (homeProvider && line.trim() === "q") {
+        output.write(QUIET_GOODBYE + "\n");
+        rl.close();
+        return;
+      }
+      if (homeProvider && (line.trim() === "?" || /^\?\s+/.test(line.trim()))) {
+        const query = line.trim().slice(1).trim();
+        writeWrapped(output, renderKeyOverlay(registeredCommands, query, currentWidth()), currentWidth());
+        return;
+      }
+      if (line.trim() === "help") {
         if (homeProvider) {
           output.write('Terminal shortcut: explore "/absolute/folder" — folder metadata only.\n');
           await runCommand(["help"]);
@@ -326,8 +454,17 @@ export async function runShell({
 
       if (homeProvider && /^(?:explore|help me organize my research[.!]?)$/i.test(line.trim())) {
         intentState = "FOLDER";
-        output.write("Which folder should I count? File contents stay unread.\nEnter its absolute path, or press Enter to go back.\n");
+        output.write("Which folder should I count? File contents stay unread.\nEnter its absolute path, or press Esc/Enter to go back.\n");
         return;
+      }
+
+      if (homeProvider) {
+        let quickArgv = null;
+        try { quickArgv = tokenize(line); } catch { quickArgv = null; }
+        if (quickArgv && quickArgv[0] === "ask" && quickArgv[1] === "--guided" && quickArgv[2] === "--question" && quickArgv.length === 4) {
+          await runCommand(quickArgv);
+          return;
+        }
       }
 
       const chatResult = routeChatInput(line, { registeredCommands });
@@ -423,13 +560,13 @@ export async function runShell({
       const submitted = intentionDraft;
       clearDraft();
       intentState = "ROUTE";
-      output.write("Confirmation accepted. Routing one reviewed intention through the existing local path.\n");
+      writeWrapped(output, "Confirmation accepted. Routing one reviewed intention through the existing local path.", currentWidth());
       try {
         await routeIntention(submitted);
       } finally {
         if (!closed) {
-          if (intentState !== "FOLDER") intentState = "READY";
-          rl.setPrompt(intentState === "FOLDER" ? "folder> " : PROMPT);
+          if (intentState !== "FOLDER" && intentState !== "ASK") intentState = "READY";
+          rl.setPrompt(intentState === "FOLDER" ? "folder> " : intentState === "ASK" ? "ask> " : PROMPT);
           promptIfOpen();
         }
       }
@@ -448,11 +585,22 @@ export async function runShell({
       if (intentState === "FOLDER") {
         if (!rawLine && !payload) return cancelDraft("folder_selection_cancelled");
         if (!rawLine.startsWith("/") || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(rawLine)) {
-          output.write("Enter one absolute path, or press Enter to go back.\n");
+          output.write("Enter one absolute path, or press Esc/Enter to go back.\n");
           promptIfOpen();
           return;
         }
         appendDraftLine("explore " + JSON.stringify(rawLine) + "\n", "Review this folder before counting its files.");
+        return;
+      }
+
+      if (intentState === "ASK") {
+        if (!rawLine.trim() && !payload) return cancelDraft("ask_cancelled");
+        if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(rawLine)) {
+          output.write("Enter a plain-text question, or press Esc/Enter to go back.\n");
+          promptIfOpen();
+          return;
+        }
+        appendDraftLine("ask --guided --question " + JSON.stringify(rawLine.trim()) + "\n", "Review this question before searching local files.");
         return;
       }
 
@@ -474,7 +622,7 @@ export async function runShell({
           editing = false;
           editToken = "";
           editLines = [];
-          showDraft("Edit canceled; the original draft is unchanged and its prior confirmation was invalidated.");
+          showDraft("Edit canceled.\nThe original draft is unchanged.\nPrior confirmation invalidated.");
           return;
         }
         editLines.push(rawLine);
@@ -492,6 +640,33 @@ export async function runShell({
           appendDraftLine(rawLine + "\n");
           return;
         }
+        if (composing) {
+          const shortcut = rawLine.trim();
+          if (shortcut === "" || shortcut === "y" || shortcut === "Y") {
+            await confirmReviewedDraft(`submit ${confirmationToken}`);
+            return;
+          }
+          if (shortcut === "c" || shortcut === "C" || shortcut === "n" || shortcut === "N") {
+            cancelDraft("operator_cancelled_review");
+            return;
+          }
+          if (shortcut === "d" || shortcut === "D") {
+            showDraftDetails();
+            promptIfOpen();
+            return;
+          }
+          if ((shortcut === "e" || shortcut === "E") && draftDigest(intentionDraft) === reviewedDigest) {
+            editing = true;
+            editLines = [];
+            editToken = randomBytes(16).toString("hex");
+            intentState = "CAPTURE";
+            output.write(`Edit the draft, then type :done ${editToken}\n`);
+            writeWrapped(output, `Type :cancel ${editToken} or press Esc to keep the original.`, currentWidth());
+            rl.setPrompt("edit> ");
+            promptIfOpen();
+            return;
+          }
+        }
         if (rawLine === `show ${confirmationToken}`) {
           showDraft("Draft review.");
           return;
@@ -505,7 +680,8 @@ export async function runShell({
           editLines = [];
           editToken = randomBytes(16).toString("hex");
           intentState = "CAPTURE";
-          output.write(`Edit the draft, then type :done ${editToken}; type :cancel ${editToken} to keep the original.\n`);
+          output.write(`Edit the draft, then type :done ${editToken}\n`);
+          writeWrapped(output, `Type :cancel ${editToken} or press Esc to keep the original.`, currentWidth());
           rl.setPrompt("edit> ");
           promptIfOpen();
           return;
@@ -522,6 +698,46 @@ export async function runShell({
         if (editing) return;
         refuseDraft("capture_framing_invalid; no route was attempted");
         return;
+      }
+
+      if (composing && homeProvider && !payload && intentState === "READY") {
+        const trimmed = rawLine.trim();
+        if (trimmed === "q") {
+          output.write(QUIET_GOODBYE + "\n");
+          rl.close();
+          return;
+        }
+        if (trimmed === "?" || /^\?\s+/.test(trimmed)) {
+          writeWrapped(output, renderKeyOverlay(registeredCommands, trimmed.slice(1).trim(), currentWidth()), currentWidth());
+          promptIfOpen();
+          return;
+        }
+        if (trimmed === "1") {
+          intentState = "FOLDER";
+          output.write("Which folder should I count? File contents stay unread.\nEnter its absolute path, or press Esc/Enter to go back.\n");
+          rl.setPrompt("folder> ");
+          promptIfOpen();
+          return;
+        }
+        if (trimmed === "2") {
+          intentState = "ASK";
+          output.write("What would you like to ask your local files?\nType your question, or press Esc/Enter to go back.\n");
+          rl.setPrompt("ask> ");
+          promptIfOpen();
+          return;
+        }
+        if (trimmed === "3" || trimmed === "4" || trimmed === "5") {
+          const map = {
+            "3": { argv: ["return"], voice: "DEMA: opening your Season continuation..." },
+            "4": { argv: ["doctor"], voice: "DEMA: checking Node0 readiness..." },
+            "5": { argv: ["receipts"], voice: "DEMA: reading local receipt chain..." },
+          };
+          const chosen = map[trimmed];
+          output.write(chosen.voice + "\n");
+          await runCommand(chosen.argv);
+          promptIfOpen();
+          return;
+        }
       }
 
       if (Buffer.byteLength(rawLine + "\n", "utf8") > MAX_INTENTION_BYTES) {
@@ -555,7 +771,20 @@ export async function runShell({
       maybeResolve();
     });
     rl.on("input-refused", reason => refuseDraft(reason));
-    rl.on("input-cancel", () => cancelDraft("operator_cancelled_composition"));
+    rl.on("input-cancel", (reason = "operator_cancelled_composition") => {
+      processing = processing.then(() => {
+        if (closed) return;
+        if (editing) {
+          editing = false;
+          editToken = "";
+          editLines = [];
+          showDraft("Edit canceled.\nThe original draft is unchanged.\nPrior confirmation invalidated.");
+          return;
+        }
+        cancelDraft(reason);
+      });
+      maybeResolve();
+    });
     rl.prompt();
   });
 }
@@ -570,6 +799,10 @@ function createComposer(input, output) {
   const priorRaw = Boolean(input.isRaw);
   let text = "", pending = "", prompt = PROMPT, cursor = 0;
   let paste = false, payload = false, stopped = false, suspended = false, active = false, scheduled = false, skipLF = false;
+  let escTimer = null;
+  const clearEscTimer = () => {
+    if (escTimer) { clearTimeout(escTimer); escTimer = null; }
+  };
   const parts = () => [...segmenter.segment(text)].map(item => item.segment);
   const reset = () => { text = ""; cursor = 0; payload = false; };
   const display = value => escapeTerminalText(value).replaceAll("\n", "\\n");
@@ -608,6 +841,7 @@ function createComposer(input, output) {
   }
   function fail(reason) {
     if (stopped) return;
+    clearEscTimer();
     try { reader.emit("input-refused", reason); }
     finally { reader.close(); }
   }
@@ -631,7 +865,19 @@ function createComposer(input, output) {
           skipLF = false;
           const key = controls.find(value => pending.startsWith(value));
           if (!key) {
-            if (controls.some(value => value.startsWith(pending))) break;
+            if (controls.some(value => value.startsWith(pending))) {
+              if (pending === "\x1b" && !escTimer) {
+                escTimer = setTimeout(() => {
+                  escTimer = null;
+                  if (stopped || suspended || paste || pending !== "\x1b") return;
+                  pending = "";
+                  reset();
+                  output.write("\n");
+                  reader.emit("input-cancel", "operator_pressed_escape");
+                }, 25);
+              }
+              break;
+            }
             throw new Error("unsupported_composer_escape");
           }
           pending = pending.slice(key.length);
@@ -660,7 +906,7 @@ function createComposer(input, output) {
           return;
         }
         if (character === "\x04") { reader.close(); return; }
-        if (character === "\x03") { reset(); pending = ""; reader.emit("input-cancel"); break; }
+        if (character === "\x03") { reset(); pending = ""; reader.emit("input-cancel", "operator_cancelled_composition"); break; }
         if (character === "\x7f" || character === "\b") {
           const all = parts();
           if (cursor) all.splice(--cursor, 1);
@@ -675,6 +921,7 @@ function createComposer(input, output) {
   }
   const onData = chunk => {
     if (stopped || suspended) return;
+    clearEscTimer();
     if (chunk.length + Buffer.byteLength(pending) > MAX_INTENTION_BYTES * 4) {
       fail("composer_input_buffer_exceeds_limit"); return;
     }
@@ -685,6 +932,7 @@ function createComposer(input, output) {
     if (!scheduled) pump();
   };
   const onEnd = () => {
+    clearEscTimer();
     try { decoder.decode(); }
     catch { fail("invalid_utf8_input_at_eof"); return; }
     if (paste || pending || text) fail("incomplete_composition_at_eof");
@@ -694,6 +942,7 @@ function createComposer(input, output) {
   reader.setPrompt = value => { prompt = value; };
   reader.prompt = render;
   reader.pause = () => {
+    clearEscTimer();
     suspended = true; pending = ""; paste = false; skipLF = false; reset(); input.pause();
     input.removeListener("data", onData);
     try { decoder.decode(); }
@@ -709,6 +958,7 @@ function createComposer(input, output) {
   };
   reader.close = () => {
     if (stopped) return;
+    clearEscTimer();
     stopped = true; pending = ""; reset();
     input.pause();
     input.removeListener("data", onData);
