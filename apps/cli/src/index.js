@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { fileURLToPath } from "node:url";
 // model-broker imports moved to commands/model-broker.js
 // codebase imports moved to commands/codebase.js
 // orchestrator imports moved to commands/orchestrator.js
@@ -598,7 +597,10 @@ async function runActiveKernel({ interactive = false, force = false, inputMode }
       await import("../../../packages/core/src/dema-first-look-home.js");
     const { resolveFormatterOptsFromEnv } =
       await import("../../../packages/core/src/tui-formatter.js");
-    const { spawn } = await import("node:child_process");
+    const [{ spawn }, { fileURLToPath }] = await Promise.all([
+      import("node:child_process"),
+      import("node:url"),
+    ]);
     await runShell({
       inputMode: inputMode ?? resolveShellInputMode({
         input: process.stdin, output: process.stdout, term: process.env.TERM,
