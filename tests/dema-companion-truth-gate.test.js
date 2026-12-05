@@ -32,7 +32,9 @@ test("a typed GO is routed to its authority owner, never to the model", () => {
 test("HUMAN-0 comes from the authoritative realm, never from a boot banner", () => {
   assert.deepEqual(human0FromRealm(realmAdmitted, "GET http://127.0.0.1:4301/api/realm"),
     { admitted: true, state: "admitted", seq: 1, receipt: realmAdmitted.human.consent_receipt_hash, source: "GET http://127.0.0.1:4301/api/realm" });
-  assert.equal(human0FromRealm(realmEmpty, "x").admitted, false);
+  // An empty replay (0 events) is "store not visible", not "not admitted" (mount-order, 2026-12-05).
+  assert.equal(human0FromRealm(realmEmpty, "x").admitted, null);
+  assert.equal(human0FromRealm({ human: null, urp: { events_applied: 85 } }, "x").admitted, false);
   assert.equal(human0FromRealm(null, "x").state, "unknown");
   assert.equal(human0FromRealm(null, "x").admitted, null);
 });
@@ -83,4 +85,18 @@ test("the prompt carries a grounded authority block and the no-effect-claims con
   const p = companionSystemPrompt(brief);
   assert.match(p, /AUTHORITY STATE/);
   assert.match(p, /never say .*(admitted|executed|verified)/i);
+});
+
+// Mount-order robustness (independent reconcile, 01:24 GST): the bridge and other units started before
+// /data was mounted. An empty realm (0 events) or an unmounted /data must read as UNKNOWN, never as
+// "not admitted", so no phantom admit decision can appear again.
+test("an empty realm or unmounted /data reads as unknown, never 'not admitted'", () => {
+  const emptyReplay = { human: null, urp: { state: "INITIALIZING", events_applied: 0 } };
+  assert.equal(human0FromRealm(emptyReplay, "r").admitted, null);
+  assert.equal(human0FromRealm(emptyReplay, "r").state, "unknown");
+  assert.equal(human0FromRealm(realmAdmitted, "r", { dataMounted: false }).state, "unknown");
+  assert.equal(human0FromRealm(realmAdmitted, "r", { dataMounted: true }).state, "admitted");
+  const brief = buildCompanionBrief({ human0: human0FromRealm(emptyReplay, "r") }, { now: Date.parse("2026-12-05T20:54:00Z") });
+  assert.ok(![brief.next_step, ...brief.more_decisions].some(d => d?.id === "human0"), "no phantom admit decision");
+  assert.ok(brief.unknowns.some(u => /HUMAN-0/.test(u.what)));
 });
