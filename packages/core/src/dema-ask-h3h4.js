@@ -168,7 +168,7 @@ function excerpt(text, max = 400) {
 
 const MAX_EXTRACT_CHARS = 240;
 const QUESTION_WORDS = new Set(
-  "about after are before can could did does for from had has have how into its may must need needs ready remains should still than that the their them then there these they this those was were what when where which who why will with would".split(" "),
+  "about after and are before can could did does for from had has have how into its may must need needs ready remains should still than that the their them then there these they this those was were what when where which who why will with would".split(" "),
 );
 const READINESS_QUESTION = /\b(?:prerequisites?|readiness|ready|still needs?|what remains|must .+ before)\b/i;
 const READINESS_WORDS = new Set(["evidence", "readiness", "usable", "verification", "verified", "verify"]);

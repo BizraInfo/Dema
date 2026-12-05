@@ -29,10 +29,49 @@ export function companionIntent(line, awaitingFolder = false) {
   return { type: "information", question: text };
 }
 
-export function answerFromVerifiedSavedContext(question, context) {
+const INTENT_NOISE = new Set(
+  "about action after and anything are back before can could did does do doing first for forward from had has have holding how i into is it its leave left me move moving my need needs next of on or part prerequisite should still step than that the their them then there these they this those was were what when where which who why will with would checks check remain remains open unfinished incomplete unresolved issue problem blocker blocking prevent preventing continue continuing proceeding proceed come comes stopping".split(" "),
+);
+// shortcut: link only research to evidence; broaden through an admitted semantic provider.
+const TOPIC_EQUIVALENTS = Object.freeze({ research: "evidence" });
+
+function topicTerms(value) {
+  return new Set((String(value ?? "").toLowerCase().match(/[a-z][a-z0-9_-]{2,}/g) ?? [])
+    .filter(word => !INTENT_NOISE.has(word))
+    .map(word => TOPIC_EQUIVALENTS[word] ?? word));
+}
+
+export function decomposeInformationIntent(question) {
+  return String(question ?? "")
+    .replace(/[?;]+/g, "\n")
+    .replace(/(?:,\s*(?:and\s+)?|\s+(?:and|also|then)\s+)(?=(?:what|how|why|where|when|which|who)\b)/gi, "\n")
+    .split(/\n+/)
+    .map(clause => clause.trim().replace(/^[,;]+|[,;]+$/g, ""))
+    .filter(Boolean)
+    .map((clause, index) => {
+      const lower = clause.toLowerCase().replace(/[’‘]/g, "'");
+      const blocker = /\b(?:prevent\w*|block\w*|stop\w*|stall\w*|imped\w*|hold\w*(?:\s+\w+){0,2}\s+(?:back|up)|keep\w*\s+.+\s+from)\b/.test(lower) ||
+        /\bwhy\b.*\b(?:can't|cannot|unable)\b/.test(lower) ||
+        /\b(?:remain|still)\b.*\b(?:open|unfinished|incomplete|unresolved|missing)\b/.test(lower) ||
+        /\b(?:unfinished|incomplete|unresolved|missing)\b/.test(lower);
+      const nextStep = /\b(?:proceed\w*|move\s+forward|continue\w*|next(?:\s+(?:step|move|action))?|first\s+(?:step|move))\b/.test(lower);
+      return {
+        id: `objective-${index + 1}`,
+        type: blocker ? "blocker" : nextStep ? "next_step" : "question",
+        question: clause,
+      };
+    });
+}
+
+export function answerFromVerifiedSavedContext(question, context, options = {}) {
+  const objectives = decomposeInformationIntent(question);
+  const unresolvedObjectives = () => objectives.map(objective => ({
+    ...objective, status: "UNRESOLVED", evidence: null,
+  }));
   const saved = context?.continuity?.status === "VERIFIED" ? context.saved_answer : null;
   const refuse = (reason, text = "I don’t have enough relevant, verified saved evidence to answer that. No action was taken.") =>
-    ({ ok: false, reason, text, freshness: "UNKNOWN", model_invoked: false, action_executed: false });
+    ({ ok: false, reason, text, freshness: "UNKNOWN", model_invoked: false, action_executed: false,
+      objectives: unresolvedObjectives(), coverage: { total: objectives.length, supported: 0, unresolved: objectives.length } });
   if (!saved?.ok || typeof saved.answer !== "string") return refuse("missing_verified_context");
   if (Buffer.byteLength(saved.answer) > 100_000) return refuse("saved_context_too_large");
   if (!/^sha256:[0-9a-f]{64}$/.test(saved.content_hash ?? "") ||
@@ -55,23 +94,61 @@ export function answerFromVerifiedSavedContext(question, context) {
   }
   const sources = [...passages].flatMap(([path, lines]) => lines.length
     ? [{ path, content_hash: cited.get(path), text: lines.join("\n") }] : []);
-  const asksForOpenNext = /\b(?:unfinished|incomplete|what remains|remain(?:s)? open|still open|left to do)\b/i.test(question) &&
-    /\b(?:next|prerequisites?|what comes|should .{0,24}\bdo|how .{0,24}\bproceed)\b/i.test(question);
   const savedQuestion = saved.answer.match(/^Question:\s*(.+)$/m)?.[1];
-  const ranked = rankExtractivePassages(asksForOpenNext && savedQuestion ? savedQuestion : question, sources, 5);
-  const evidence = ranked.flatMap(doc => doc.passages.map(text => ({ path: doc.path, text })));
-  if (!evidence.length) return refuse("insufficient_relevant_evidence");
-  const unresolved = evidence.find(item => OPEN_REQUIREMENT.test(item.text.replaceAll("_", " ")));
-  const next = evidence.find(item => PREREQUISITE.test(item.text));
+  const requestTerms = topicTerms(question);
+  const answerTerms = topicTerms(`${savedQuestion ?? ""} ${saved.answer}`);
+  const hasUnmatchedTopic = [...requestTerms].some(word => !answerTerms.has(word));
+  const hasTopicLink = requestTerms.size > 0 && !hasUnmatchedTopic;
+  const previousTerms = topicTerms(options.previousQuestion);
+  const previousTopicLink = requestTerms.size === 0 && [...previousTerms].some(word => answerTerms.has(word));
+  const vagueContinuation = requestTerms.size === 0 && !options.previousQuestion &&
+    objectives.some(({ type }) => type !== "question");
+  const contextRelated = hasTopicLink || previousTopicLink || vagueContinuation;
+  const contextual = contextRelated && savedQuestion
+    ? rankExtractivePassages(savedQuestion, sources, 5)
+    : [];
+  const contextualFacts = contextRelated ? sources.flatMap(doc => doc.text.split(/\r?\n/)
+    .map(text => text.trim())
+    .filter(text => text.length > 0 && text.length <= 240)
+    .map(text => ({ path: doc.path, content_hash: doc.content_hash, text }))) : [];
+  const objectivesWithEvidence = objectives.map(objective => {
+    const direct = hasUnmatchedTopic ? [] : rankExtractivePassages(objective.question, sources, 5);
+    const evidence = [
+      ...direct.flatMap(doc => doc.passages.map(text => ({ path: doc.path, content_hash: doc.content_hash, text }))),
+      ...contextual.flatMap(doc => doc.passages.map(text => ({ path: doc.path, content_hash: doc.content_hash, text }))),
+      ...contextualFacts,
+    ];
+    const match = evidence.find(item => objective.type === "blocker"
+      ? OPEN_REQUIREMENT.test(item.text.replaceAll("_", " "))
+      : objective.type === "next_step" ? PREREQUISITE.test(item.text) : direct.some(doc => doc.path === item.path && doc.passages.includes(item.text)));
+    return {
+      ...objective,
+      status: match ? "SUPPORTED" : "UNRESOLVED",
+      evidence: match ?? null,
+    };
+  });
+  const supported = objectivesWithEvidence.filter(objective => objective.status === "SUPPORTED");
+  const unresolved = objectivesWithEvidence.filter(objective => objective.status === "UNRESOLVED");
+  const sourceRefs = [...new Map(supported.map(({ evidence }) => [evidence.path, evidence.content_hash]))];
   const answerLines = [
-    ...(unresolved ? [`Still open: ${unresolved.text}`] : []),
-    ...(next ? [`Next step: ${next.text}`] : []),
-    ...(!unresolved && !next ? [`Saved evidence: ${evidence.map(item => item.text).join(" ")}`] : []),
-    "Based on saved research. Current status not refreshed.",
-    `Sources: ${[...new Set(evidence.map(item => item.path))].map(path => `${path} (${cited.get(path)})`).join(", ")}`,
+    ...(supported.length ? [] : ["I couldn’t find relevant verified saved evidence for this request."]),
+    ...objectivesWithEvidence.map(objective => objective.status === "UNRESOLVED"
+      ? `Unresolved objective: ${objective.question}`
+      : `${objective.type === "blocker" ? "Still open" : objective.type === "next_step" ? "Next step" : "Saved evidence"} (historical): ${objective.evidence.text}`),
+    ...(supported.length ? ["Based on saved research. Current status not refreshed."] : ["Current status not refreshed."]),
+    ...(sourceRefs.length ? [`Sources: ${sourceRefs.map(([path, hash]) => `${path} (${hash})`).join(", ")}`] : []),
     "No action taken.",
   ];
-  return { ok: true, text: answerLines.join(" "), freshness: "HISTORICAL", model_invoked: false, action_executed: false };
+  return {
+    ok: supported.length > 0,
+    ...(supported.length ? {} : { reason: "insufficient_relevant_evidence" }),
+    text: answerLines.join(" "),
+    freshness: supported.length ? "HISTORICAL" : "UNKNOWN",
+    model_invoked: false,
+    action_executed: false,
+    objectives: objectivesWithEvidence,
+    coverage: { total: objectives.length, supported: supported.length, unresolved: unresolved.length },
+  };
 }
 
 function answerParts(answer) {
@@ -413,7 +490,7 @@ export async function runCompanionStudio(libraryPath) {
     render();
   }
 
-  function act(type, target) {
+  function act(type, target, previousQuestion) {
     if (state.active || ["review", "consent", "submitting"].includes(state.phase)) return;
     state.issue = null;
     state.phase = "ready";
@@ -432,7 +509,7 @@ export async function runCompanionStudio(libraryPath) {
       }
     } else if (type === "information") {
       state.view = 0;
-      turn("Dema", answerFromVerifiedSavedContext(target, state.continuity).text);
+      turn("Dema", answerFromVerifiedSavedContext(target, state.continuity, { previousQuestion }).text);
     } else if (type === "library") changeView(1);
     else if (type === "home") changeView(0);
     else if (type === "workshop" || type === "doctor") start(type);
@@ -457,9 +534,12 @@ export async function runCompanionStudio(libraryPath) {
       render();
       return;
     }
+    const previousQuestion = state.turns.at(-1)?.who === "Dema" && state.turns.at(-2)?.who === "You"
+      ? state.turns.at(-2).text
+      : undefined;
     input.setValue("");
     turn("You", text);
-    act(instruction.type, instruction.path ?? instruction.question);
+    act(instruction.type, instruction.path ?? instruction.question, previousQuestion);
   };
 
   function showActions() {

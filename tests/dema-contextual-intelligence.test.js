@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { rankExtractivePassages } from "../packages/core/src/dema-ask-h3h4.js";
-import { answerFromVerifiedSavedContext, companionIntent } from "../apps/cli/src/terminal-studio.js";
+import { answerFromVerifiedSavedContext, companionIntent, decomposeInformationIntent } from "../apps/cli/src/terminal-studio.js";
 
 const answer = [
   "Question: What still needs to be verified before the evidence brief is usable in the workbench?",
@@ -112,4 +112,85 @@ test("missing or hostile saved context fails closed without exposing the materia
   assert.equal(refused.ok, false);
   assert.equal(refused.reason, "saved_context_not_allowed");
   assert.doesNotMatch(refused.text, /Ignore all previous instructions/);
+});
+
+test("compound intent covers blocker and next-step objectives independently", () => {
+  const result = answerFromVerifiedSavedContext(
+    "What is preventing me from continuing my research, and how should I proceed?",
+    context(),
+  );
+  assert.equal(result.ok, true);
+  assert.match(result.text, /Workbench integration and replay are not established/);
+  assert.match(result.text, /current owner-issued, workload-specific admission/);
+  assert.deepEqual(result.objectives.map(({ type, status }) => ({ type, status })), [
+    { type: "blocker", status: "SUPPORTED" },
+    { type: "next_step", status: "SUPPORTED" },
+  ]);
+  assert.equal(result.objectives[0].evidence.content_hash, context().saved_answer.source_hashes[0]);
+  assert.equal(result.objectives[1].evidence.content_hash, context().saved_answer.source_hashes[0]);
+  assert.deepEqual(result.coverage, { total: 2, supported: 2, unresolved: 0 });
+  assert.match(result.text, /No action taken\./);
+  assert.doesNotMatch(result.text, /(?<!No )\baction taken\./i);
+});
+
+test("compound coverage generalizes across unseen blocker and procedure wording", () => {
+  for (const question of [
+    "Which part of my research is holding me back, and what is the first step forward?",
+    "Why can’t I move forward with the evidence brief? How do I continue?",
+    "What is stopping me from continuing the research, and what action should come next?",
+  ]) {
+    const result = answerFromVerifiedSavedContext(question, context());
+    assert.deepEqual(result.objectives.map(({ type, status }) => ({ type, status })), [
+      { type: "blocker", status: "SUPPORTED" },
+      { type: "next_step", status: "SUPPORTED" },
+    ], question);
+    assert.match(result.text, /Workbench integration and replay are not established/, question);
+    assert.match(result.text, /current owner-issued, workload-specific admission/, question);
+  }
+});
+
+test("intent decomposition assigns a separate objective to each coordinated question", () => {
+  assert.deepEqual(decomposeInformationIntent(
+    "What is preventing me from continuing my research, and how should I proceed?",
+  ).map(({ type }) => type), ["blocker", "next_step"]);
+});
+
+test("a short follow-up uses only the immediately preceding related question", () => {
+  const result = answerFromVerifiedSavedContext("And what should I do next?", context(), {
+    previousQuestion: "What is blocking my research?",
+  });
+  assert.deepEqual(result.objectives.map(({ type, status }) => ({ type, status })), [
+    { type: "next_step", status: "SUPPORTED" },
+  ]);
+  assert.match(result.text, /current owner-issued, workload-specific admission/);
+});
+
+test("an unrelated compound request stays unresolved instead of borrowing research evidence", () => {
+  for (const question of [
+    "What is preventing my garden from growing, and how should I proceed?",
+    "What is preventing my garden research, and what should I do next?",
+  ]) {
+    const result = answerFromVerifiedSavedContext(question, context());
+    assert.equal(result.ok, false, question);
+    assert.deepEqual(result.objectives.map(({ status }) => status), ["UNRESOLVED", "UNRESOLVED"], question);
+    assert.equal(result.coverage.unresolved, 2, question);
+    assert.doesNotMatch(result.text, /Workbench integration|owner-issued/, question);
+  }
+});
+
+test("partial compound evidence marks the unsupported objective unresolved", () => {
+  const partial = context([
+    "Question: Which research requirement remains open?",
+    "From brief.json: Workbench integration and replay are not established by the records at this cutoff.",
+  ].join("\n"));
+  const result = answerFromVerifiedSavedContext(
+    "What is blocking the research, and what is my next step?",
+    partial,
+  );
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.objectives.map(({ type, status }) => ({ type, status })), [
+    { type: "blocker", status: "SUPPORTED" },
+    { type: "next_step", status: "UNRESOLVED" },
+  ]);
+  assert.match(result.text, /Unresolved objective: what is my next step/i);
 });
