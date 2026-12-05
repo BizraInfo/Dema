@@ -307,7 +307,7 @@ function emitAskResult(out) {
         blocked_by: out.blocked_by ?? out.result?.blocked_by ?? null,
         wrote: out.wrote,
         receiptPath: out.receiptPath ?? null,
-        answer: out.receipt?.answer ?? null,
+        answer: out.receipt?.answer ?? out.result?.answer ?? null,
         content_hash: out.receipt?.content_hash ?? null,
         answer_hash: out.receipt?.answer_hash ?? null,
         source_refs: out.receipt?.source_refs ?? null,

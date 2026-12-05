@@ -108,6 +108,65 @@ test("H3/H4 extractive ask: cites real file, hashes match, planted secret absent
   assert.equal(v.ok, true, v.blocked_by.join(","));
 });
 
+test("extractive Ask selects supported decision passages beyond the source opening", async () => {
+  const gap = "Dashboard publishing and rollback are not verified at this cutoff.";
+  const prerequisite = "Obtain workspace-specific approval for the staged build before deployment.";
+  const markdown = [
+    "# Shipping brief",
+    "An archived review of several releases. ".repeat(30),
+    "## Recorded gaps",
+    `- ${gap}`,
+    "## Next action",
+    `- ${prerequisite}`,
+  ].join("\n");
+  const structured = JSON.stringify({ findings: [{ text: gap }], next_action: { text: prerequisite } }, null, 2);
+  const docs = [
+    { path: "dashboard.md", text: markdown },
+    { path: "dashboard.json", text: structured },
+    { path: "unrelated.md", text: "The hotel offers weekend breakfast." },
+    { path: "dashboard-pass.md", text: "Dashboard publishing verification: PASS" },
+    { path: "weather.md", text: "The weather report has been published. Cloud cover is still not verified." },
+  ];
+  const result = await runDemaAskH3H4({
+    consent: GO,
+    input: { question: "What still needs to be verified before dashboard publishing is ready?", docs },
+  });
+
+  assert.equal(result.ok, true);
+  const receipt = result.receipt;
+  for (const surface of [receipt.answer, receipt.prompt]) {
+    assert.ok(surface.includes(gap), surface);
+    assert.ok(surface.includes(prerequisite), surface);
+    assert.doesNotMatch(surface, /unrelated|dashboard-pass|weather|archived review|PASS/);
+  }
+  const disk = Object.fromEntries(docs.map(({ path, text }) => [path, sha256text(text)]));
+  for (const [index, path] of receipt.source_refs.entries()) {
+    assert.equal(receipt.source_hashes[index], disk[path]);
+    const text = docs.find((doc) => doc.path === path).text;
+    for (const line of receipt.answer.split("\n").filter((line) => line.startsWith(`From ${path}: `))) {
+      assert.ok(text.includes(line.slice(`From ${path}: `.length)), line);
+    }
+  }
+  assert.equal(verifyDemaAskH3H4Receipt(receipt, { disk_source_hashes: disk }).ok, true);
+});
+
+test("extractive Ask refuses insufficient evidence, including a topic-matched PASS label", async () => {
+  const result = await runDemaAskH3H4({
+    consent: GO,
+    input: {
+      question: "What remains to verify before the dashboard is ready?",
+      docs: [
+        { path: "dashboard.md", text: "# Dashboard\nReadiness check: PASS" },
+        { path: "weather.md", text: "Weather sensor calibration is not verified." },
+      ],
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.blocked_by, ["insufficient_relevant_evidence"]);
+  assert.equal(result.receipt, null);
+  assert.match(result.answer, /insufficient relevant evidence/i);
+});
+
 test("fail closed without exact consent", async () => {
   const result = await runDemaAskH3H4({
     consent: "wrong",
@@ -148,6 +207,11 @@ test("CLI: write receipt under DEMA_HOME/ask and re-verify (reboot simulation)",
     assert.equal(absent.ok, false);
     const again = await runAskVerify({ receiptPath: out.receiptPath, scope });
     assert.equal(again.ok, true, JSON.stringify(again.verified?.blocked_by));
+
+    writeFileSync(join(scope, "allowed-proof.md"), Buffer.concat([allowedOnDisk, Buffer.from("\n")]));
+    const changed = await runAskVerify({ receiptPath: out.receiptPath, scope });
+    assert.equal(changed.ok, false);
+    assert.deepEqual(changed.verified.blocked_by, ["source_hash_disk_mismatch:allowed-proof.md"]);
   } finally {
     rmSync(scope, { recursive: true, force: true });
     rmSync(demaHome, { recursive: true, force: true });

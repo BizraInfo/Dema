@@ -23,7 +23,9 @@ export async function guidedAsk({ question, scope, demaHome }) {
       console.log(`Skipped ${JSON.stringify(entry.path)} (${entry.size_bytes} bytes, limit ${entry.max_file_bytes}).`);
     }
     if (!result.ok) {
-      console.log(`Search stopped: ${result.error}.`);
+      console.log(result.blocked_by?.includes("insufficient_relevant_evidence")
+        ? result.result.answer
+        : `Search stopped: ${result.error}.`);
       return;
     }
     const receipt = result.receipt;
