@@ -31,6 +31,7 @@ const KNOWN_DEMA_ENV_VARS = Object.freeze([
   "DEMA_GATEWAY_ALLOW_FIXTURE",
   "DEMA_GATEWAY_URL",
   "DEMA_GGUF_DIRS",
+  "DEMA_HABITAT_DEMO",
   "DEMA_HOME",
   "DEMA_HOMEBASE_LIVE",
   "DEMA_LLAMACPP_URL",
@@ -50,6 +51,7 @@ const KNOWN_DEMA_ENV_VARS = Object.freeze([
   "DEMA_NODE0_STATUS_COMMAND",
   "DEMA_NO_TUI",
   "DEMA_OLLAMA_URL",
+  "DEMA_PREVIEW_PI_TUI",
   // Receipts root override read by packages/dema-ui/src/app/api/node-resources/
   // route.ts; falls back to <cwd>/docs/receipts when unset. Read-only path
   // resolution, no secret.
