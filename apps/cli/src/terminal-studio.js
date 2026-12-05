@@ -171,7 +171,7 @@ export async function runCompanionStudio(libraryPath) {
   const habitat = config ? await (await import("./terminal-habitat.js")).openHabitat(config) : null;
   const {
     TuiAltScreen, ProcessTerminal, VStack, HStack, ScrollView, Text, Input, SelectList, Box,
-    matchesKey, visibleWidth, truncateToWidth,
+    matchesKey, visibleWidth, truncateToWidth, fuzzyFilter,
   } = await import(pathToFileURL(libraryPath).href);
   const terminal = new ProcessTerminal();
   const tui = new TuiAltScreen(terminal, true, undefined, { mouse: false, copyOnSelect: false });
@@ -550,24 +550,43 @@ export async function runCompanionStudio(libraryPath) {
 
   function showActions() {
     if (overlay || state.active || ["review", "consent", "submitting"].includes(state.phase)) return;
-    const list = new SelectList([
+    const actions = [
       { value: "workshop", label: "Open saved answer", description: "Workshop" },
       { value: "folder", label: "Count a folder", description: "Metadata only" },
       { value: "library", label: "Open last count", description: "Library" },
       { value: "doctor", label: "Check readiness", description: "Readiness" },
       { value: "home", label: "Back to conversation" },
-    ], 5, { selectedPrefix: jade, selectedText: jade, description: quiet, scrollInfo: quiet, noMatch: quiet });
+    ];
     const oldFocus = state.focus;
     state.focus = "actions";
     const close = () => { overlay?.hide(); overlay = null; focus(oldFocus); };
-    list.onCancel = close;
-    list.onSelect = item => { close(); focus(); act(item.value); };
+    const search = new Input({ prompt: "Search actions › " });
+    let list;
+    function filterActions(query) {
+      list = new SelectList(fuzzyFilter(actions, query, item => `${item.label} ${item.description ?? ""}`),
+        5, { selectedPrefix: jade, selectedText: jade, description: quiet, scrollInfo: quiet, noMatch: quiet });
+      list.onCancel = close;
+      list.onSelect = item => { close(); focus(); act(item.value); };
+    }
+    filterActions("");
+    const editSearch = search.handleInput.bind(search);
+    search.handleInput = data => {
+      if (["up", "down", "enter", "escape", "ctrl+c"].some(key => matchesKey(data, key))) {
+        list.handleInput(data);
+      } else {
+        const before = search.getValue();
+        if (Buffer.byteLength(before + data) <= MAX_INPUT || /^[\x00-\x1f\x7f]/.test(data)) editSearch(data);
+        if (search.getValue() !== before) filterActions(search.getValue());
+      }
+      render();
+    };
     const panel = new Box(2, 1, text => surface("38;53;58", text));
     panel.addChild(new Text(gold("QUICK ACTIONS"), 0, 0));
-    panel.addChild(list);
+    panel.addChild(search);
+    panel.addChild(component(width => list.render(width)));
     panel.addChild(new Text(quiet("↑ ↓ Choose   Enter Open   Esc Back"), 0, 0));
-    overlay = tui.showOverlay(panel, { width: "73%", maxHeight: 10, anchor: "center" });
-    tui.setFocus(list);
+    overlay = tui.showOverlay(panel, { width: "73%", maxHeight: 12, anchor: "center" });
+    tui.setFocus(search);
   }
 
   await new Promise(resolve => {
