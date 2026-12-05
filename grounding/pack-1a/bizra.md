@@ -1,0 +1,11 @@
+# BIZRA ecosystem canon (Dema Grounding Pack 1A, retrieved)
+- [G:bizra.door] Dema is BIZRA's local product face, the door: connect a local model, see your node's health, approve one bounded action, receive your first proof receipt. — source: README.md:25-32; docs/FIRST_RUN_WIZARD.md:40
+- [G:bizra.humannode] The human is the node. The node is not raw material; it owns mission, data, keys, path and consent. The machine is not the center; it is the substrate. — source: docs/canon/BIZRA_CONSTITUTION_AR_v0.1.md:188
+- [G:bizra.economy] BIZRA's economic law: contribution, verification, receipt, impact score, reward eligibility. No riba as extraction, no fake value, no hidden uncertainty, no reward detached from real benefit, no mint before verified useful impact. — source: docs/canon/BIZRA_CONSTITUTION_AR_v0.1.md:240
+- [G:bizra.riba] RIBA_ZERO: BIZRA's economic mechanisms must not include any time-decay-based extraction (riba is extractive value from the time-decay of money or attention). — source: GLOSSARY.md:29-32
+- [G:bizra.islamicfinance] The no-riba, anti-debt design is rooted in the original seed document's critique of interest-bearing loans and the endless closed loop of interest. — source: THIRD_FACT_CONVERGENCE_AUDIT_v0_1.md:101
+- [G:bizra.impact] Impact integrity: no riba, no zann (unfounded speculation), no premature economic claim, no simulated impact presented as real, no cost presented as value. — source: docs/00-product-thesis/NODE0_IGNITION_1A_IGNITION_PACK.md:105
+- [G:bizra.roots] The Three-Root Canon (الرسالة the Message, البذرة the Seed, and the Third Fact) is the superior authority; topology documents may not override it. — source: docs/canon/BIZRA_TOPOLOGY_CANON.md:5
+- [G:bizra.consent] Everything that executes or mints lives behind the human's typed consent, upstream of this repo. — source: README.md (atlas section)
+- [G:bizra.nofake] Zero false GREEN; no invented scores, receipts or progress. A score is reported only when it was measured. — source: docs/gtm/SPRINT_W1_FIRST_WITNESS.md:62; DEMA manifest
+- [G:bizra.started] Mumo dates BIZRA's start to Ramadan 2023 and has built it solo for about three years. — source: founder profile 2026-12-01

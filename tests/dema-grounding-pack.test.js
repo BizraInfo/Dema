@@ -42,7 +42,14 @@ test("the founder section carries his pain verbatim and no family details", () =
   assert.match(t, /DEMA is still a command interface/);
   assert.match(t, /u keep me stuck in unknown state/);
   assert.match(t, /babysiting/);
-  assert.doesNotMatch(t.replace(/^<!--.*-->$/m, ""), /daughter|wife|son\b|بنت|ابنت/i);
+  assert.equal(FAMILY.test(t.replace(/^<!--.*-->$/m, "")), false, "no family details in the founder section");
+});
+
+// Whole-word, Unicode-aware family check (so "json" or "reason" do not trip it), with positive controls.
+const FAMILY = /(?<![\p{L}\p{N}])(daughters?|wife|wives|husband|sons?|kids?|children|child|بنتي|بنته|بنت|ابنتي|ابنته|ابنة|مراتي|زوجتي|ابني|ولادي|أولادي)(?![\p{L}\p{N}])/iu;
+test("the family check is whole-word and still catches real family details", () => {
+  for (const bad of ["named after my daughter", "his Wife", "my son", "the kids", "على اسم بنتي", "ابني الكبير"]) assert.equal(FAMILY.test(bad), true, bad);
+  for (const ok of ["ACTIVE_MISSION.json next_safe_action", "for that reason", "a persona", "Sonnet", "season", "بنتظر"]) assert.equal(FAMILY.test(ok), false, ok);
 });
 
 test("the companion's messages carry the core always and retrieve the right section", () => {

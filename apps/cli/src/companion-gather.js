@@ -130,6 +130,44 @@ export function readActionLog() {
   return text.split("\n").map(l => quiet(() => JSON.parse(l))).filter(r => r && r.kind === "action");
 }
 
+// Every answer is journalled too (fixes the "replies not recorded" gap of 40118c89).
+export function recordAnswered(entry) {
+  return quiet(() => {
+    mkdirSync(PATHS.companionHome, { recursive: true, mode: 0o700 });
+    const row = { at_ms: Date.now(), kind: "answered", q: String(entry.q ?? "").slice(0, 300), a: String(entry.a ?? "").slice(0, 4000),
+      cited: entry.cited ?? [], removed_claims: entry.removed ?? 0, model: entry.model ?? null, first_token_ms: entry.first_token_ms ?? null,
+      total_ms: entry.total_ms ?? null, fallback: entry.fallback === true };
+    appendFileSync(join(PATHS.companionHome, "journal.jsonl"), JSON.stringify(row) + "\n", { mode: 0o600 });
+    return true;
+  }) === true;
+}
+
+// All journal rows, normalized for /reflect: {kind, q, a, cited, at}.
+export function readJournalEntries() {
+  const text = tailText(join(PATHS.companionHome, "journal.jsonl"), 1_048_576);
+  if (!text) return [];
+  return text.split("\n").map(l => quiet(() => JSON.parse(l))).filter(Boolean).map(r => ({
+    kind: r.kind, q: r.q ?? r.text ?? "", a: r.a ?? "", cited: r.cited ?? [], at: Number.isFinite(r.at_ms) ? new Date(r.at_ms).toISOString() : (r.at ?? null),
+  }));
+}
+
+export const MEMORY_FILE = () => join(PATHS.companionHome, "memory.md");
+export function readMemory() { return quiet(() => readFileSync(MEMORY_FILE(), "utf8")) ?? ""; }
+// Called only after Mumo typed the exact `APPROVE <id>`; appends one line and journals it.
+export function appendMemory(proposal) {
+  return quiet(() => {
+    mkdirSync(PATHS.companionHome, { recursive: true, mode: 0o700 });
+    appendFileSync(MEMORY_FILE(), `- ${proposal.text} (proposal ${proposal.id})\n`, { mode: 0o600 });
+    appendFileSync(join(PATHS.companionHome, "journal.jsonl"), JSON.stringify({ at_ms: Date.now(), kind: "memory_approved", id: proposal.id, typed: `APPROVE ${proposal.id}` }) + "\n", { mode: 0o600 });
+    return true;
+  }) === true;
+}
+
+// Written by the (not yet installed) presence daemon; absent means "not running in the background".
+export function readPresence() {
+  return quiet(() => JSON.parse(readFileSync(join(PATHS.companionHome, "presence.json"), "utf8")));
+}
+
 export function recordRouted(route) {
   return quiet(() => {
     mkdirSync(PATHS.companionHome, { recursive: true, mode: 0o700 });
@@ -199,7 +237,7 @@ export async function gatherCompanionObservations() {
   const [llm, human0] = await Promise.all([probeLlm(), readHuman0()]);
   return {
     build: readBuild(), launcher, closure: readClosure(), journal: readJournal(), codexLast: readCodexLast(),
-    llm, gpu: readGpu(), human0, redirect: readRedirect(launcher),
+    llm, gpu: readGpu(), human0, redirect: readRedirect(launcher), dataMounted: dataMounted(),
   };
 }
 

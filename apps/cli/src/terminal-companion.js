@@ -10,7 +10,14 @@ import {
 import {
   gatherCompanionObservations, streamLocalAnswer, recordAsked, voiceAvailable, VOICE_PYTHON, VOICE_SERVER,
   readActionLog, recordRouted, readHuman0, readClosure,
+  recordAnswered, readJournalEntries, readMemory, appendMemory, readPresence,
 } from "./companion-gather.js";
+import { buildAnswerMessages } from "./companion-prompt.js";
+import { loadPack } from "./companion-pack.js";
+import { citedIds } from "../../../packages/core/src/dema-grounding.js";
+import { proposeReflection, memoryDiff, parseApproval } from "../../../packages/core/src/dema-reflect.js";
+import { minimapCells, minimapLine, questLog, snapshotFromObs, objectivesFromBrief } from "../../../packages/core/src/dema-world.js";
+import { resumeLine } from "../../../packages/core/src/dema-always-on.js";
 import { routeInput, claimFilter, actionFooter, authorityState } from "../../../packages/core/src/dema-companion-truth-gate.js";
 
 const NO_COLOR = Boolean(process.env.NO_COLOR) || process.env.TERM === "dumb";
@@ -43,6 +50,19 @@ function box(title, lines, width, color) {
   return ["  " + top, ...body.map(b => "  " + b), "  " + paint(color, "╰" + "─".repeat(inner) + "╯")].join("\n");
 }
 
+const LEVEL_COLOR = { ok: C.jade, watch: C.gold, alert: C.rose, unknown: C.quiet };
+export function renderMinimap(obs, { nowMs = Date.now() } = {}) {
+  return minimapLine(minimapCells(snapshotFromObs(obs), { nowMs }), { color: (lvl, t) => paint(LEVEL_COLOR[lvl] ?? C.ink, t) });
+}
+
+export function renderQuests(brief, obs, width = 96) {
+  const q = questLog(objectivesFromBrief(brief, obs));
+  const mark = { done: paint(C.jade, "✓"), blocked: paint(C.gold, "◐"), open: paint(C.sky, "○"), unknown: paint(C.quiet, "?") };
+  return ["", "  " + paint(C.ink, "Quest log", true) + dim(`  ·  ${q.summary}`),
+    ...q.tracked.map(o => wrap(`${mark[o.status]} ${o.title}${o.status === "done" && o.evidence ? dim("  receipt: " + o.evidence) : ""}${o.status === "blocked" ? dim("  waiting on " + o.owner + (o.blockedBy ? ": " + o.blockedBy : "")) : ""}`, width, "    ").replace(/^ {4}/, "  ")),
+    q.next ? "  " + paint(C.gold, "Next: ", true) + paint(C.ink, q.next.text) : "  " + dim("No tracked objective is open.")].join("\n");
+}
+
 export function renderHome(brief, obs, { width = 88 } = {}) {
   const w = Math.max(60, Math.min(width, 110));
   const out = [];
@@ -50,7 +70,9 @@ export function renderHome(brief, obs, { width = 88 } = {}) {
   const preview = obs?.build && obs?.launcher?.installedShort !== obs.build.short ? `preview ${sha}` : `installed ${sha}`;
   const left = `${paint(C.jade, "◉", true)} ${paint(C.ink, "DEMA", true)}  ${dim("·  Node0  ·  " + formatGst(Date.parse(brief.generated_at)))}`;
   out.push("", "  " + left + " ".repeat(Math.max(2, w - visible(left).length - preview.length - 4)) + dim(preview), "");
+  out.push("  " + renderMinimap(obs), "");
   out.push("  " + paint(C.ink, brief.greeting, true));
+  if (obs?.presence) out.push(wrap(dim(resumeLine(obs.presence, obs.presence.current ?? {}, { fmt: iso => formatGst(Date.parse(iso), { withDay: false }) }).text), w, "  "));
   out.push("  " + paint(C.jade, brief.persona));
   if (brief.continuity) out.push(wrap(dim(brief.continuity.line + ` · ${brief.continuity.gap} ago`), w, "  "));
   out.push("", "  " + paint(C.line, "── ") + paint(C.ink, "Where things stand", true) + " " + paint(C.line, "─".repeat(Math.max(4, w - 26))));
@@ -63,6 +85,7 @@ export function renderHome(brief, obs, { width = 88 } = {}) {
   if (n.go) nb.push(`${dim("Unlock:")} ${paint(C.gold, n.go, true)}${n.needs ? dim("  (" + n.needs + ")") : ""}`);
   out.push(box("Your one next step", nb, w, C.gold));
   if (brief.more_decisions.length) out.push("  " + dim(`+ ${brief.more_decisions.length} more decision${brief.more_decisions.length > 1 ? "s" : ""} waiting · type `) + paint(C.ink, "decisions"));
+  out.push("  " + dim(questLog(objectivesFromBrief(brief, obs)).summary + " · type ") + paint(C.ink, "/quests"));
   out.push("", "  " + dim("Just talk to me — English or عربي.  ") + paint(C.sky, "/why") + dim(" evidence · ") + paint(C.sky, "/voice") + dim(" · ") + paint(C.sky, "/listen") + dim(" · ") + paint(C.sky, "/lease") + dim(" · ") + paint(C.sky, "/quit"));
   return out.join("\n");
 }
@@ -79,7 +102,7 @@ function wrapPath(path, width, indent) {
   return out.map(l => indent + dim(l)).join("\n");
 }
 
-export function renderWhy(brief, width = 96) {
+export function renderWhy(brief, width = 96, { pack = null, last = null } = {}) {
   const tagColor = { V: C.jade, D: C.sky, U: C.gold };
   const lines = ["", "  " + paint(C.ink, "Evidence behind this screen", true), wrap(dim("V verified live · D from a receipt/record · U unknown"), width, "  ")];
   brief.facts.forEach((f, i) => {
@@ -88,6 +111,18 @@ export function renderWhy(brief, width = 96) {
     lines.push(head + body + "\n" + wrapPath(f.source ?? "—", width, "       "));
   });
   brief.unknowns.forEach(u => lines.push(wrap(`${paint(C.gold, "U", true)} ${u.what} — ${dim(u.how)}`, width, "  ")));
+  if (pack) {
+    lines.push("", "  " + paint(C.ink, "Grounding pack", true) + " " + (pack.ok ? dim(`${pack.version} · ${pack.files.length} files · sha256 checked against MANIFEST.json`) : paint(C.rose, `not used: ${pack.reason}`)));
+    for (const f of pack.files) lines.push(wrapPath(`${f.section}: ${f.path} sha256 ${String(f.sha256).slice(0, 16)}…`, width, "     "));
+    if (last?.cited?.length) {
+      lines.push("  " + paint(C.ink, "Cited in my last answer", true));
+      for (const id of last.cited) {
+        const f = pack.facts.find(x => x.id === id);
+        lines.push(f ? wrap(`${paint(C.sky, "G", true)} ${f.text}`, width, "     ").replace(/^ {5}/, "  ") + "\n" + wrapPath(f.source, width, "     ")
+          : wrap(`${paint(C.rose, "?", true)} [G:${id}] is not in the pack — treat that sentence as unsupported.`, width, "  "));
+      }
+    } else if (last) lines.push("  " + dim("My last answer cited no pack facts."));
+  }
   return lines.join("\n");
 }
 
@@ -114,7 +149,7 @@ const LRI = "\u2066", RLI = "\u2067", PDI = "\u2069";
 const AR = /[\u0600-\u06FF]/g;
 export const isArabicLine = s => (String(s).match(AR) ?? []).length > visible(s).replace(/\s/g, "").length * 0.3;
 // Raw grounding tags stay out of the chat body; /why keeps the evidence.
-export const stripTags = s => String(s).replace(/\s*\[(?:F\d+|D:[\w-]+|C|U)\]/g, "").replace(/\s+([.,،:؛])/g, "$1");
+export const stripTags = s => String(s).replace(/\s*\[(?:F\d+|D:[\w-]+|G:[\w.-]+|C|U)\]/g, "").replace(/\s+([.,،:؛])/g, "$1");
 // Arabic lines: LTR runs (Latin, digits, times, GO phrases) are isolated with LRI…PDI,
 // each visual line is an RTL isolate, right-aligned to the answer column.
 export function formatAnswerLine(line, width) {
@@ -166,10 +201,7 @@ export async function routeAuthority(route, ui) {
 
 async function answer(question, brief, history, ui, voice, voiceOn) {
   recordAsked(question);
-  const arabic = (question.match(/[\u0600-\u06FF]/g) ?? []).length > question.length * 0.2;
-  const langRule = arabic ? "This message is in Arabic: reply in Egyptian colloquial Arabic (عامية مصرية), not MSA."
-    : "This message is in English: reply in English.";
-  const messages = [{ role: "system", content: companionSystemPrompt(brief) + "\n\n" + langRule }, ...history.slice(-6), { role: "user", content: question }];
+  const { messages, grounding } = buildAnswerMessages(question, brief, history);
   const frames = ["◐", "◓", "◑", "◒"]; let f = 0, started = false;
   const spin = ui.tty ? setInterval(() => { if (!started) ui.write(`\r  ${paint(C.jade, frames[f++ % 4])} ${dim("thinking locally on Gemma4-12B…")}`); }, 90) : null;
   const width = ui.width - 12; let pending = ""; const violations = [];
@@ -195,13 +227,16 @@ async function answer(question, brief, history, ui, voice, voiceOn) {
     ui.write("  " + paint(C.gold, "Dema ›", true) + "\n");
     for (const raw of text.split("\n")) for (const l of formatAnswerLine(raw, ui.width - 12)) ui.write("         " + l + "\n");
     ui.write("  " + dim(`local model unavailable (${String(e.message).slice(0, 60)}) · answered from verified facts only`) + "\n");
-    return { text, fallback: true };
+    recordAnswered({ q: question, a: text, cited: [], fallback: true });
+    return { text, fallback: true, cited: [] };
   }
   if (spin) clearInterval(spin);
   if (pending.trim()) emit(pending);
   const removed = violations.length ? ` · ${violations.length} unbacked claim${violations.length > 1 ? "s" : ""} removed` : "";
-  ui.write(wrap(dim(`local · Gemma4-12B · first word ${(res.first_token_ms / 1000).toFixed(2)}s · ${(res.total_ms / 1000).toFixed(1)}s · grounded in ${brief.facts.length} facts${removed} · ${actionFooter(readActionLog())}`), ui.width - 2, "  ") + "\n");
+  ui.write(wrap(dim(`local · Gemma4-12B · first word ${(res.first_token_ms / 1000).toFixed(2)}s · ${(res.total_ms / 1000).toFixed(1)}s · grounded in ${brief.facts.length} facts + ${grounding.core.length + grounding.retrieved.length} pack facts${removed} · ${actionFooter(readActionLog())}`), ui.width - 2, "  ") + "\n");
   res.text = claimFilter(res.text, { states }).text; res.violations = violations;
+  res.cited = citedIds(res.text);
+  recordAnswered({ q: question, a: res.text, cited: res.cited, removed: violations.length, model: "gemma4-12b", first_token_ms: res.first_token_ms, total_ms: res.total_ms });
   history.push({ role: "user", content: question }, { role: "assistant", content: res.text });
   if (voiceOn()) {
     const r = await voice.call({ op: "speak", text: speakable(res.text).slice(0, 700), play: true });
@@ -223,9 +258,12 @@ export async function runCompanion(argv = []) {
   const onceIdx = argv.indexOf("--once");
   await opening(ui);
   const obs = await gatherCompanionObservations();
+  obs.presence = readPresence();
   const brief = buildCompanionBrief(obs, { now: Date.now() });
+  const pack = loadPack(); let last = null; let proposals = [];
   if (argv.includes("--json")) { ui.write(JSON.stringify(brief, null, 2) + "\n"); return; }
-  if (argv.includes("--why")) { ui.write(renderWhy(brief, ui.width) + "\n"); return; }
+  if (argv.includes("--why")) { ui.write(renderWhy(brief, ui.width, { pack }) + "\n"); return; }
+  if (argv.includes("--quests")) { ui.write(renderQuests(brief, obs, ui.width - 2) + "\n"); return; }
   if (argv.includes("--lease")) { ui.write(renderLease(ui.width) + "\n"); return; }
   ui.write(renderHome(brief, obs, { width: ui.width }) + "\n\n");
   const voice = new Voice(); let voiceOn = argv.includes("--voice");
@@ -235,7 +273,8 @@ export async function runCompanion(argv = []) {
     ui.write("  " + paint(C.sky, "Mumo ›", true) + " " + q + "\n");
     const route = routeInput(q);
     if (route.route === "authority") await routeAuthority(route, ui);
-    else await answer(q, brief, history, ui, voice, () => voiceOn);
+    else last = await answer(q, brief, history, ui, voice, () => voiceOn);
+    if (argv.includes("--then-why")) ui.write(renderWhy(brief, ui.width, { pack, last }) + "\n");
     voice.stop(); return;
   }
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: "  " + paint(C.sky, "›") + " " });
@@ -244,7 +283,23 @@ export async function runCompanion(argv = []) {
     const line = raw.trim();
     if (!line) { rl.prompt(); continue; }
     if (/^\/?(quit|exit|bye)$/i.test(line)) break;
-    if (/^\/why$/i.test(line)) ui.write(renderWhy(brief, ui.width) + "\n");
+    if (/^\/why$/i.test(line)) ui.write(renderWhy(brief, ui.width, { pack, last }) + "\n");
+    else if (/^\/quests?$/i.test(line)) ui.write(renderQuests(brief, obs, ui.width - 2) + "\n");
+    else if (/^\/map$/i.test(line)) ui.write("  " + renderMinimap(obs) + "\n");
+    else if (/^\/reflect$/i.test(line)) {
+      proposals = proposeReflection(readJournalEntries(), { existingMemory: readMemory() });
+      if (!proposals.length) ui.write("  " + dim("Nothing to propose: no corrections and no repeated unknowns in my journal.") + "\n");
+      for (const p of proposals) {
+        ui.write("\n  " + paint(C.ink, `Proposal ${p.id}`, true) + dim(` · ${p.kind === "memory" ? "memory (you approve)" : "pack gap (repo diff for review; I never apply it)"}`) + "\n");
+        ui.write(wrap(p.text, ui.width - 4, "    ") + "\n");
+        if (p.kind === "memory") ui.write(memoryDiff(readMemory(), p).split("\n").map(l => "    " + (l.startsWith("+") ? paint(C.jade, l) : dim(l))).join("\n") + "\n" + "    " + dim("To keep it, type exactly: ") + paint(C.gold, `APPROVE ${p.id}`) + "\n");
+      }
+    } else if (/^APPROVE [0-9a-f]{8}$/.test(line)) {
+      const a = parseApproval(line, proposals);
+      if (!a?.ok) ui.write("  " + paint(C.gold, `Not applied: ${a?.reason ?? "unknown proposal"}. Run /reflect first.`) + "\n");
+      else if (appendMemory(a.proposal)) { ui.write("  " + paint(C.jade, `Remembered (proposal ${a.proposal.id}).`) + dim(" Only my memory file changed; no authority changed.") + "\n"); proposals = proposals.filter(p => p.id !== a.proposal.id); loadPack({ fresh: true }); }
+      else ui.write("  " + paint(C.rose, "I could not write my memory file; nothing changed.") + "\n");
+    }
     else if (/^\/?decisions$/i.test(line)) ui.write(renderDecisions(brief, ui.width - 4) + "\n");
     else if (/^\/lease$/i.test(line)) ui.write(renderLease(ui.width) + "\n");
     else if (/^\/home$/i.test(line)) ui.write(renderHome(brief, obs, { width: ui.width }) + "\n");
@@ -261,11 +316,11 @@ export async function runCompanion(argv = []) {
         ui.write("  " + paint(C.sky, "Mumo ›", true) + " " + r.text + dim(`  (heard · ${r.lang} · ${(r.stt_ms / 1000).toFixed(2)}s)`) + "\n");
         const heard = routeInput(r.text);
         if (heard.route === "authority") await routeAuthority(heard, ui);
-        else await answer(r.text, brief, history, ui, voice, () => voiceOn);
+        else last = await answer(r.text, brief, history, ui, voice, () => voiceOn);
       }
-    } else if (/^\/help$|^\?$/.test(line)) ui.write(dim("  Just type what you want. /why evidence · decisions · /voice on|off · /listen [secs] · /lease · /home · /quit") + "\n");
+    } else if (/^\/help$|^\?$/.test(line)) ui.write(dim("  Just type what you want. /why evidence · /quests · /map · /reflect · decisions · /voice on|off · /listen [secs] · /lease · /home · /quit") + "\n");
     else if (routeInput(line).route === "authority") await routeAuthority(routeInput(line), ui);
-    else await answer(line, brief, history, ui, voice, () => voiceOn);
+    else last = await answer(line, brief, history, ui, voice, () => voiceOn);
     ui.write("\n"); rl.prompt();
   }
   voice.stop(); rl.close();
