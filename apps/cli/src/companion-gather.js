@@ -44,7 +44,7 @@ export function readBuild() {
 export function readLauncher() {
   const real = quiet(() => realpathSync(PATHS.launcher));
   if (!real) return null;
-  const m = real.match(/releases\/[^/]*?-([0-9a-f]{8})-/);
+  const m = real.match(/releases\/[^/]*?-([0-9a-f]{8})(?:-|\/)/);
   return { installedShort: m?.[1] ?? null, release: real, source: PATHS.launcher };
 }
 

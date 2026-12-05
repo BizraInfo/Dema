@@ -13,6 +13,17 @@ Every reply carries measured wall-clock milliseconds. Nothing here is an authori
 """
 import json, os, re, subprocess, sys, time, tempfile, shutil
 
+def _ensure_cuda_libs():
+    """ctranslate2 needs cuBLAS 12 + cuDNN 9 on LD_LIBRARY_PATH; they live in this venv (user space, no sudo)."""
+    import glob, site
+    libs = [d for sp in site.getsitepackages() for d in glob.glob(os.path.join(sp, "nvidia", "*", "lib"))]
+    cur = os.environ.get("LD_LIBRARY_PATH", "")
+    if libs and not all(l in cur for l in libs) and not os.environ.get("_DEMA_VOICE_REEXEC"):
+        os.environ["LD_LIBRARY_PATH"] = ":".join(libs + ([cur] if cur else []))
+        os.environ["_DEMA_VOICE_REEXEC"] = "1"
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+_ensure_cuda_libs()
+
 ROOT = os.path.expanduser(os.environ.get("DEMA_VOICE_ROOT", "~/.local/share/dema-voice"))
 MODELS = os.path.join(ROOT, "models")
 PIPER_VOICES = os.path.expanduser("~/.local/share/piper/voices")
@@ -39,8 +50,8 @@ def speak_en(text, out):
 
 def speak_ar_piper(text, out):
     model = os.path.join(PIPER_VOICES, "ar_JO-kareem-medium.onnx")
-    piper = shutil.which("piper") or os.path.expanduser("~/.local/bin/piper")
-    subprocess.run([piper, "-m", model, "-f", out], input=text.encode(), check=True,
+    # piper-tts lives in this server's own venv (the system ~/.local/bin/piper lost its module).
+    subprocess.run([sys.executable, "-m", "piper", "-m", model, "-f", out], input=text.encode(), check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     import soundfile as sf
     info = sf.info(out)
@@ -67,16 +78,26 @@ def play(path):
 def whisper():
     if "whisper" not in _cache:
         from faster_whisper import WhisperModel
-        dev = os.environ.get("DEMA_STT_DEVICE", "cpu")
-        _cache["whisper"] = WhisperModel(os.environ.get("DEMA_STT_MODEL", "large-v3-turbo"), device=dev,
-                                         compute_type="int8" if dev == "cpu" else "int8_float16",
-                                         cpu_threads=int(os.environ.get("DEMA_STT_THREADS", "8")))
+        dev = os.environ.get("DEMA_STT_DEVICE", "auto")
+        model = os.environ.get("DEMA_STT_MODEL", "large-v3-turbo")
+        threads = int(os.environ.get("DEMA_STT_THREADS", "8"))
+        if dev in ("auto", "cuda"):
+            try:  # GPU int8 (~1 GB VRAM) next to Gemma; honest CPU fallback if it can't load
+                _cache["whisper"] = WhisperModel(model, device="cuda", compute_type="int8_float16")
+                _cache["whisper_device"] = "cuda"
+            except Exception:
+                if dev == "cuda": raise
+        if "whisper" not in _cache:
+            _cache["whisper"] = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=threads)
+            _cache["whisper_device"] = "cpu"
     return _cache["whisper"]
 
 def transcribe(path, lang=None):
     segs, info = whisper().transcribe(path, language=lang, beam_size=1, vad_filter=True)
     text = " ".join(s.text.strip() for s in segs).strip()
     return text, info.language, round(info.language_probability, 3), round(info.duration, 2)
+
+def stt_device(): return _cache.get("whisper_device")
 
 def record(seconds, out):
     if shutil.which("parecord"):
@@ -110,12 +131,12 @@ def handle(req):
                 "synth_ms": synth_ms, "rtf": round(synth_ms / 1000 / max(secs, 1e-6), 3), "played_with": player, "total_ms": ms(t0)}
     if op == "transcribe":
         text, lang, p, dur = transcribe(req["path"], req.get("lang"))
-        return {"ok": True, "text": text, "lang": lang, "lang_prob": p, "audio_seconds": dur, "stt_ms": ms(t0)}
+        return {"ok": True, "text": text, "lang": lang, "lang_prob": p, "audio_seconds": dur, "stt_ms": ms(t0), "stt_device": stt_device()}
     if op == "listen":
         out = tempfile.mktemp(prefix="dema-heard-", suffix=".wav")
         secs = float(req.get("seconds", 6)); record(secs, out); rec_ms = ms(t0); t1 = time.perf_counter()
         text, lang, p, dur = transcribe(out, req.get("lang"))
-        return {"ok": True, "text": text, "lang": lang, "lang_prob": p, "path": out, "record_ms": rec_ms, "stt_ms": ms(t1)}
+        return {"ok": True, "text": text, "lang": lang, "lang_prob": p, "path": out, "record_ms": rec_ms, "stt_ms": ms(t1), "stt_device": stt_device()}
     return {"ok": False, "error": f"unknown op {op!r}"}
 
 def main():
