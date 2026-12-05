@@ -3,10 +3,11 @@
 
 Local-only. JSON lines on stdin -> JSON lines on stdout. No network listener.
 Engines (lazy-loaded, all on this machine):
-  STT  faster-whisper large-v3-turbo (CPU int8 by default; DEMA_STT_DEVICE=cuda to try GPU)
+  STT  faster-whisper large-v3-turbo (DEMA_STT_DEVICE=auto: GPU int8_float16, falls back to CPU)
   TTS  English  Kokoro-82M (kokoro-onnx, CPU)
-       Arabic   NAMAA-Egyptian-TTS (Chatterbox multilingual fine-tune, GPU) when
-                DEMA_VOICE_AR=namaa and its venv is available; otherwise Piper ar_JO-kareem (CPU)
+       Arabic   Piper ar_JO-kareem (CPU, real-time) by default. NAMAA-Egyptian-TTS (Chatterbox
+                multilingual fine-tune, true Egyptian dialect) with DEMA_VOICE_AR=namaa; measured on
+                CPU 2026-12-06 at RTF ~2.9 warm (13.7 s for 4.7 s of audio), so it is opt-in, not live.
 Ops: {"op":"health"} {"op":"speak","text":..,"out":..,"play":bool,"lang":"auto|en|ar"}
      {"op":"transcribe","path":..,"lang":null|"ar"|"en"} {"op":"listen","seconds":6}
 Every reply carries measured wall-clock milliseconds. Nothing here is an authority or an action.
@@ -65,7 +66,11 @@ def speak_ar_namaa(text, out):
                                            stderr=open(os.path.join(ROOT, "logs", "namaa-worker.log"), "a"), text=True)
     p = _cache["namaa"]
     p.stdin.write(json.dumps({"text": text, "out": out}) + "\n"); p.stdin.flush()
-    r = json.loads(p.stdout.readline())
+    while True:  # skip any stray non-protocol line; EOF means the worker died
+        raw = p.stdout.readline()
+        if not raw: _cache.pop("namaa", None); raise RuntimeError("namaa worker exited")
+        if raw.lstrip().startswith("{"):
+            r = json.loads(raw); break
     if not r.get("ok"): raise RuntimeError(r.get("error", "namaa failed"))
     return "namaa-egyptian-tts(chatterbox-mtl)", r["seconds"]
 
@@ -118,7 +123,7 @@ def handle(req):
         out = req.get("out") or tempfile.mktemp(prefix="dema-say-", suffix=".wav")
         lang = lang_of(text, req.get("lang", "auto"))
         if lang == "ar":
-            engine_pref = os.environ.get("DEMA_VOICE_AR", "namaa")
+            engine_pref = os.environ.get("DEMA_VOICE_AR", "piper")
             try:
                 engine, secs = speak_ar_namaa(text, out) if engine_pref == "namaa" else speak_ar_piper(text, out)
             except Exception as e:  # honest fallback, reported
