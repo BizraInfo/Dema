@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { defaultStatus } from "../../core/src/status.js";
 
 
@@ -143,7 +142,8 @@ function legacyShelloutUnavailable(reason, finding) {
 // (EACCES: no PID, no `spawn` event, no side effect) was recorded as an
 // execution. The category of an error does not tell you whether a process
 // existed; the child's own lifecycle does. This helper reports the observation.
-function runShellout(bin, args, { timeoutMs = 30000, spawnImpl = execFile } = {}) {
+async function runShellout(bin, args, { timeoutMs = 30000, spawnImpl } = {}) {
+  const execute = spawnImpl ?? (await import("node:child_process")).execFile;
   return new Promise((resolve) => {
     let started = false;
     let settled = false;
@@ -169,7 +169,7 @@ function runShellout(bin, args, { timeoutMs = 30000, spawnImpl = execFile } = {}
       if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
         throw Object.assign(new RangeError("Invalid Node0 status timeout"), { code: "ERR_OUT_OF_RANGE" });
       }
-      child = spawnImpl(bin, args, {}, finish);
+      child = execute(bin, args, {}, finish);
     } catch (error) {
       finish(error);
       return;

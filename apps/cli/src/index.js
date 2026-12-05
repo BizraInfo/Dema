@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // model-broker imports moved to commands/model-broker.js
 // codebase imports moved to commands/codebase.js
@@ -598,6 +597,7 @@ async function runActiveKernel({ interactive = false, force = false, inputMode }
       await import("../../../packages/core/src/dema-first-look-home.js");
     const { resolveFormatterOptsFromEnv } =
       await import("../../../packages/core/src/tui-formatter.js");
+    const { spawn } = await import("node:child_process");
     await runShell({
       inputMode: inputMode ?? resolveShellInputMode({
         input: process.stdin, output: process.stdout, term: process.env.TERM,
