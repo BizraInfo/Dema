@@ -93,6 +93,24 @@ const CLAIMS = [
 ];
 const BACKING = { admitted: ["human0"], verified: ["rw"], executed: [], granted: [], done: [], live: [] };
 
+// A GO phrase only counts when Mumo records it with its owner. Wording like "by typing GO X" or
+// "provide the unlock phrase GO X" reads as if typing it here would run it, so it is rewritten to
+// owner-only wording. The phrase itself stays character-for-character exact.
+const GO_PHRASE = String.raw`["“\`]?(GO[: ][A-Za-z0-9][A-Za-z0-9 _:.<>/-]*?[A-Za-z0-9>])["”\`]?`;
+const EN_TYPE_GO = new RegExp(String.raw`(,?\s*)(?:by\s+typing|by\s+entering|by\s+providing|you\s+can\s+provide|provide|providing|please\s+type|type|typing|enter|send)\s+(?:the\s+)?(?:exact\s+)?(?:unlock\s+phrase\s*:?\s*)?${GO_PHRASE}(?:\s+to\b[^.!\n]*)?(?=\s*[.!)\n]|\s*$)`, "gi");
+const AR_TYPE_GO = /(?:اكتب|تكتب|بكتابة|ابعت)\s+(?:الجملة\s+|عبارة\s+الفتح\s+)?["“`]?(GO[: ][A-Za-z0-9 _:.<>/-]*[A-Za-z0-9>])["”`]?/g;
+export function ownerOnlyGoWording(text) {
+  return String(text ?? "")
+    .replace(EN_TYPE_GO, (m, lead, go, off, all) => {
+      if (/^\s*(?:with|to)\s+its\s+owner/i.test(all.slice(off + m.length))) return m;
+      const before = (all.slice(0, off).split("\n").pop() ?? "");
+      const startsClause = /(^|:)\s*$/.test(before);
+      const words = `only you can record "${go}" with its owner; typing it here does not run it`;
+      return startsClause ? (lead.includes(" ") || /:$/.test(before) ? " " : "") + words.charAt(0).toUpperCase() + words.slice(1) : ` — ${words}`;
+    })
+    .replace(AR_TYPE_GO, (m, go, off, all) => /^\s*عند\s+صاحب/.test(all.slice(off + m.length)) ? m : `انت بس اللي تقدر تسجّل "${go}" عند صاحبها؛ كتابتها هنا مش بتنفذها`);
+}
+
 export function claimFilter(text, { states = {} } = {}) {
   const violations = [];
   // An unlock phrase is consent for its owner, never a shell command: drop any "sudo" in front of GO.
@@ -103,6 +121,7 @@ export function claimFilter(text, { states = {} } = {}) {
       .replace(/`sudo\s+(GO\b[^`\n]*)`/gi, "`$1`")
       .replace(/\bsudo\s+(?=GO\b)/gi, "");
   }
+  src = ownerOnlyGoWording(src);
   const out = src.split("\n").map(line => {
     const sentences = line.split(/(?<=[.!؟?])\s+/);
     return sentences.map(s => {

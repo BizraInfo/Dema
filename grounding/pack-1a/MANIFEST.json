@@ -1,6 +1,6 @@
 {
  "id": "dema-grounding-pack-1a",
- "version": "1a.1",
+ "version": "1a.2",
  "built": "2026-12-06",
  "loader": "apps/cli/src/companion-pack.js",
  "rule": "Source-cited facts; core is always in context, other sections are retrieved per question. Not a fine-tune. No family details. Prefer UNKNOWN over guessing.",
@@ -8,7 +8,7 @@
   {
    "path": "core.md",
    "section": "core",
-   "sha256": "81735fea6455b495dce582fc3f9a37b55de79d3ded48b92d8a7f7a336d9aaeeb"
+   "sha256": "535c1dbd20fa3520814fe8f61830ecb365a9c0ab1a6051c808ee61ec0b961bd1"
   },
   {
    "path": "bizra.md",

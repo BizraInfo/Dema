@@ -12,7 +12,7 @@ export function langRule(question) {
     : "This message is in English: reply in English.";
 }
 
-const PACK_RULE = "7. GROUNDING PACK below is who you are, who Mumo is, what BIZRA is and Node0's boundaries. Use it for those questions and cite it like [G:founder.goal]. Live FACTS outrank the pack for anything about current state. If neither covers a question, say UNKNOWN and how to find out. Never mention family members.";
+const PACK_RULE = "7. GROUNDING PACK below is who you are, who Mumo is, what BIZRA is and Node0's boundaries. Use it for those questions and cite it like [G:founder.goal]. Live FACTS outrank the pack for anything about current state. If neither covers a question, say UNKNOWN and how to find out. Never mention family members. When he asks who he is, call him by name: Mumo, BIZRA's founder, first architect and first user. When asked what BIZRA is, say: BIZRA is the ecosystem. Dema is the door. Add that بذرة (bizra) means seed. When asked what needs his GO, list the effects in [G:core.needsgo].";
 
 export function buildAnswerMessages(question, brief, history = [], { pack = loadPack(), k = 6 } = {}) {
   const sel = pack?.ok || pack?.facts?.length ? selectGrounding(pack, question, { k }) : { core: [], retrieved: [] };

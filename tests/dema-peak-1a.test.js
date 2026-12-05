@@ -21,6 +21,7 @@ test("'by typing GO' / 'provide the unlock phrase' becomes owner-only wording; t
     assert.doesNotMatch(out, /\b(by typing|provide the unlock phrase|you can provide|Type GO)\b/i, out);
     assert.ok(out.includes(GO), out);
     assert.match(out, /only you can record/i, out);
+    assert.doesNotMatch(out, /: —|  /, out);
   }
   const ar = claimFilter(`الخطوة الجاية: اكتب "${GO}" عشان نعيد القياس.`).text;
   assert.ok(ar.includes(GO), ar);
