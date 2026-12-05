@@ -87,7 +87,7 @@ export function buildCompanionBrief(obs = {}, { now = Date.now(), name = "Mumo" 
     fact("installed", same
       ? `This companion is the installed DEMA (${obs.launcher.installedShort}).`
       : `Your installed \`dema\` is still ${obs.launcher.installedShort} (the old screen). You are looking at a preview${obs.build?.short ? ` (${obs.build.short} on ${obs.build.branch ?? "a branch"})` : ""}; nothing was replaced.`, "V", obs.launcher.source);
-    if (!same) decisions.push({ id: "cutover", urgency: 1, title: "Try this companion for 15 minutes, then accept or reject it", why: "It only becomes your default `dema` if you say so.", go: obs.build?.short ? `GO CUTOVER ${obs.build.short}` : "GO CUTOVER <sha>", needs: "your judgement as first user" });
+    if (!same) decisions.push({ id: "cutover", urgency: 1, title: "Try this companion for 15 minutes, then accept or reject it", why: "It only becomes your default `dema` if you say so — and cutover stays blocked until this exact candidate is qualified (full suite on its sha, P0 truth-gate transitions reconciled).", go: obs.build?.short ? `GO CUTOVER ${obs.build.short}` : "GO CUTOVER <sha>", needs: "your judgement as first user, after qualification" });
   }
 
   // Local mind.
