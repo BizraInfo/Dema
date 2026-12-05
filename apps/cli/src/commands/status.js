@@ -1,3 +1,5 @@
+import { writeSync } from "node:fs";
+
 export async function cmd_status(ctx) {
   const { argv } = ctx;
   if (argv.includes("--full")) {
@@ -35,7 +37,8 @@ export async function cmd_status(ctx) {
     loadBirthLoopFace(home, profileState),
   ]);
   const color = argv.includes("--no-color") ? false : shouldUseColor();
-  process.stdout.write(`${formatStatus(status, { color, node_state })}\n`);
+  // Avoid constructing process.stdout's stream on the cold status path.
+  writeSync(1, `${formatStatus(status, { color, node_state })}\n`);
   process.exit(process.exitCode ?? 0);
 }
 
