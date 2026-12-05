@@ -94,10 +94,12 @@ function validateStep(step, plan) {
   }
   if (step.role === "PAT") {
     const fields = ["id", "role", "model", "prompt", "endpoint"];
-    if (!keysWithOptional(step, fields, ["route_group", "timeout_ms"]) || !plan.allowed_local_models.includes(step.model)
+    if (!keysWithOptional(step, fields, ["route_group", "timeout_ms", "max_output_tokens"]) || !plan.allowed_local_models.includes(step.model)
         || !text(step.prompt, 2048) || (step.route_group !== undefined && !ID.test(step.route_group))) return false;
     if (step.timeout_ms !== undefined && (!Number.isSafeInteger(step.timeout_ms)
         || step.timeout_ms < 1000 || step.timeout_ms > 60000)) return false;
+    if (step.max_output_tokens !== undefined && (!Number.isSafeInteger(step.max_output_tokens)
+        || step.max_output_tokens < 1)) return false;
     const slash = step.model.indexOf("/");
     const provider = step.model.slice(0, slash);
     const model = step.model.slice(slash + 1);

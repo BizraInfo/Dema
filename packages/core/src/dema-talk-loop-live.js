@@ -149,6 +149,7 @@ export async function invokeDemaTalkLive({
   prompt = "",
   consentPhrase = "",
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxOutputTokens,
   fetchImpl = undefined,
   env = process.env,
   missionAuthorization = null,
@@ -204,6 +205,9 @@ export async function invokeDemaTalkLive({
   if (promptSafe.length === 0) return refuse("prompt_empty · invocation refused");
   if (route.prompt_too_long)
     return refuse(`prompt_too_long · > ${LLM_ADAPTER_MAX_PROMPT_LENGTH} · invocation refused`);
+  if (maxOutputTokens !== undefined && (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1)) {
+    return refuse("invalid_output_token_limit · invocation refused");
+  }
   // A dispatched Genesis permit may carry one exact parent grant over the
   // routes already bound to that mission. Direct Talk keeps route-level consent.
   let consentSource = "PROVIDER_MODEL_EXACT_STRING";
@@ -215,6 +219,7 @@ export async function invokeDemaTalkLive({
         model: modelSafe,
         endpoint: route.provider_base_url,
         prompt: promptSafe,
+        maxOutputTokens,
       });
     } catch {
       missionGrant = null;
@@ -280,8 +285,10 @@ export async function invokeDemaTalkLive({
     ? `${route.provider_base_url}/chat/completions`
     : `${route.provider_base_url}/api/generate`;
   const requestBody = isOpenAi
-    ? { model: modelSafe, messages: [{ role: "user", content: promptSafe }], stream: false }
-    : { model: modelSafe, prompt: promptSafe, stream: false };
+    ? { model: modelSafe, messages: [{ role: "user", content: promptSafe }], stream: false,
+        ...(maxOutputTokens === undefined ? {} : { max_tokens: maxOutputTokens }) }
+    : { model: modelSafe, prompt: promptSafe, stream: false,
+        ...(maxOutputTokens === undefined ? {} : { options: { num_predict: maxOutputTokens } }) };
   const keyName = route.selected_provider === "llamacpp" ? "LLAMACPP_KEY"
     : route.selected_provider === "lmstudio" ? "LMSTUDIO_KEY"
       : route.selected_provider === "unsloth" ? "UNSLOTH_KEY" : null;
@@ -350,6 +357,25 @@ export async function invokeDemaTalkLive({
         reasonCode: "response_not_json",
         errorReason: `response_not_json · ${redactCredential(String(parseErr)).slice(0, 200)}`,
       });
+    }
+
+    if (maxOutputTokens !== undefined) {
+      const reportedTokens = isOpenAi ? body?.usage?.completion_tokens : body?.eval_count;
+      if (!Number.isSafeInteger(reportedTokens) || reportedTokens < 1 || reportedTokens > maxOutputTokens) {
+        return buildResult({
+          ...resultBase,
+          status: "failed",
+          truthLabel: "INVOCATION_FAILED",
+          consentVerified: true,
+          consentSource,
+          fetchAttempted: true,
+          promptSafetyVerdict: promptVerdict,
+          durationMs: Date.now() - startedAt,
+          httpStatus: response.status,
+          reasonCode: "output_token_budget_unverified",
+          errorReason: "output_token_budget_unverified · provider did not report usage within the requested cap",
+        });
+      }
     }
 
     const responseText = isOpenAi

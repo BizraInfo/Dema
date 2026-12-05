@@ -1454,7 +1454,7 @@ export function readVerifiedMissionLeaseInventory(stateRootDir, missionId, { inv
 
 function missionAuthorizationFor(stateRootDir, leaseId, binding, step, exactConsent) {
   return {
-    validate: async ({ provider, model, endpoint, prompt }) => {
+    validate: async ({ provider, model, endpoint, prompt, maxOutputTokens }) => {
       const current = readMissionLease(stateRootDir, leaseId);
       if (!current.ok || current.record.revoked_at || Date.now() >= Date.parse(current.record.body.expires_at)
           || current.unresolved.length !== 1 || current.unresolved[0].step_id !== step.id) {
@@ -1468,6 +1468,7 @@ function missionAuthorizationFor(stateRootDir, leaseId, binding, step, exactCons
       const modelId = `${provider}/${model}`;
       const authorized = permit?.permit_id === binding.permit_id && permit.status === "OUTCOME_UNCERTAIN"
         && storedStep?.role === "PAT" && storedStep.model === modelId && storedStep.prompt === prompt
+        && storedStep.max_output_tokens === maxOutputTokens
         && current.record.body.allowed_local_models.includes(modelId)
         && route.router_status === "preview_ready" && route.model_allowed && route.target_is_localhost
         && new URL(endpoint).origin === step.endpoint && grant?.payload.exact_consent === exactConsent;
@@ -1591,7 +1592,7 @@ export async function runMissionLease(stateRootDir, leaseId, { fetchImpl, env = 
         const missionAuthorization = missionAuthorizationFor(stateRootDir, leaseId, binding, step, exactConsent);
         const reply = await invokeDemaTalkLive({ provider: route.selected_provider, model: route.model,
           prompt: step.prompt, consentPhrase: exactConsent, timeoutMs: step.timeout_ms,
-          missionAuthorization, env: modelEnv, fetchImpl });
+          maxOutputTokens: step.max_output_tokens, missionAuthorization, env: modelEnv, fetchImpl });
         const classification = reply.failure_class === "PRE_EFFECT_ROUTE_REJECTED"
           ? "PRE_EFFECT_ROUTE_REJECTED" : reply.invocation_status === "completed"
             && reply.boundary?.model_invocation_performed === true ? "COMPLETION_VERIFIED" : null;

@@ -198,6 +198,55 @@ test("settled inventory readback binds the result to the exact root and rejects 
   assert.deepEqual(loadEvents(f.state), before);
 });
 
+test("a lease-bound output cap reaches both protocols and requires usage within the cap", async (t) => {
+  const routes = [["llamacpp", "gemma4-12b", 8080, 192], ["ollama", "qwen3:4b", 11434, 193],
+    ["ollama", "qwen3:4b", 11434, undefined]];
+  for (const [provider, model, port, reportedTokens] of routes) {
+    const f = fixture(t);
+    const route = f.plan.steps[1];
+    Object.assign(route, { model: `${provider}/${model}`, endpoint: `http://127.0.0.1:${port}`, max_output_tokens: 192 });
+    f.plan.allowed_local_models = [route.model];
+    f.card = buildMissionLeaseCard(f.plan);
+    assert.ok(f.card, "the lease binds a finite output cap");
+    const changed = structuredClone(f.plan);
+    changed.steps[1].max_output_tokens = 193;
+    const altered = persistPreview(f, changed);
+    assert.equal(grantMissionLease(f.state, { previewPath: altered.path, phrase: f.card.required_phrase }).ok, false);
+    changed.steps[1].max_output_tokens = -1;
+    assert.equal(normalizeMissionLeasePlan(changed), null);
+    grant(f);
+
+    let calls = 0;
+    const result = await runMissionLease(f.state, f.card.lease_id, { fetchImpl: async (url, init) => {
+      calls++;
+      const body = JSON.parse(init.body);
+      if (provider === "llamacpp") {
+        assert.equal(url, `${route.endpoint}/v1/chat/completions`);
+        assert.equal(body.max_tokens, 192);
+        return new Response(JSON.stringify({
+          choices: [{ message: { content: "Review the inventory totals." } }],
+          usage: { completion_tokens: reportedTokens },
+        }));
+      }
+      assert.equal(url, `${route.endpoint}/api/generate`);
+      assert.equal(body.options.num_predict, 192);
+      return new Response(JSON.stringify({ response: "Review the inventory totals.", eval_count: reportedTokens }));
+    } });
+    assert.equal(calls, 1);
+    if (provider === "llamacpp") {
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(result.results.map(({ role }) => role), ["DEMA", "PAT", "SAT"]);
+    } else {
+      assert.equal(result.ok, false);
+      assert.deepEqual(result.blocked_by, ["OUTCOME_UNCERTAIN", "mission_pat_completion_not_verified"]);
+      assert.equal(result.route_diagnostic.reason_code, "output_token_budget_unverified");
+      assert.equal(result.automatic_retry, false);
+      const reread = await runMissionLease(f.state, f.card.lease_id, { fetchImpl: () => assert.fail("retried") });
+      assert.deepEqual(reread.blocked_by, ["OUTCOME_UNCERTAIN"]);
+    }
+  }
+});
+
 test("scope and clock checks hold before effect or permit debit", async (t) => {
   const f = fixture(t, { modelCalls: 0 });
   assert.equal(buildMissionLeaseCard({ ...f.plan, workspace_paths: [join(f.workspace, "../other")] }), null);
