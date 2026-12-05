@@ -160,7 +160,7 @@ export async function routeAuthority(route, ui) {
     `What the owner's records say right now: ${st.state} — ${st.detail}.`,
   ]) ui.write(wrap(l, ui.width - 12, "         ") + "\n");
   ui.write("         " + ladder + "\n");
-  ui.write("  " + dim(`authority router · not sent to the model · ${actionFooter(readActionLog())}`) + "\n");
+  ui.write(wrap(dim(`authority router · not sent to the model · ${actionFooter(readActionLog())}`), ui.width - 2, "  ") + "\n");
   return { routed: true, state: st.state };
 }
 
@@ -200,7 +200,7 @@ async function answer(question, brief, history, ui, voice, voiceOn) {
   if (spin) clearInterval(spin);
   if (pending.trim()) emit(pending);
   const removed = violations.length ? ` · ${violations.length} unbacked claim${violations.length > 1 ? "s" : ""} removed` : "";
-  ui.write("  " + dim(`local · Gemma4-12B · first word ${(res.first_token_ms / 1000).toFixed(2)}s · ${(res.total_ms / 1000).toFixed(1)}s · grounded in ${brief.facts.length} facts${removed} · ${actionFooter(readActionLog())}`) + "\n");
+  ui.write(wrap(dim(`local · Gemma4-12B · first word ${(res.first_token_ms / 1000).toFixed(2)}s · ${(res.total_ms / 1000).toFixed(1)}s · grounded in ${brief.facts.length} facts${removed} · ${actionFooter(readActionLog())}`), ui.width - 2, "  ") + "\n");
   res.text = claimFilter(res.text, { states }).text; res.violations = violations;
   history.push({ role: "user", content: question }, { role: "assistant", content: res.text });
   if (voiceOn()) {

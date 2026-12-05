@@ -92,7 +92,15 @@ const BACKING = { admitted: ["human0"], verified: ["rw"], executed: [], granted:
 
 export function claimFilter(text, { states = {} } = {}) {
   const violations = [];
-  const out = String(text ?? "").split("\n").map(line => {
+  // An unlock phrase is consent for its owner, never a shell command: drop any "sudo" in front of GO.
+  let src = String(text ?? "");
+  if (/\bsudo\s+(?=GO\b)/i.test(src)) {
+    violations.push({ kind: "sudo_phrase", sentence: src.match(/[^\n]*\bsudo\s+GO\b[^\n]*/i)?.[0]?.trim() ?? "" });
+    src = src.replace(/\brun\s+(the\s+command\s+)?(?=`?sudo\s+GO\b)/gi, "give its owner ")
+      .replace(/`sudo\s+(GO\b[^`\n]*)`/gi, "`$1`")
+      .replace(/\bsudo\s+(?=GO\b)/gi, "");
+  }
+  const out = src.split("\n").map(line => {
     const sentences = line.split(/(?<=[.!؟?])\s+/);
     return sentences.map(s => {
       for (const c of CLAIMS) {
