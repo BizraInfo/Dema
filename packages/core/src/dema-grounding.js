@@ -81,11 +81,14 @@ export function verifyManifest(manifest, actualHashes) {
 }
 
 // Citations the model actually used, for /why.
+const CITE_GROUP = /\[\s*G:[a-z0-9._-]+(?:\s*[,;]\s*(?:G:)?[a-z0-9._-]+)*\s*\]/gi;
 export function citedIds(text) {
-  return [...new Set([...String(text ?? "").matchAll(/\[G:([a-z0-9._-]+)\]/gi)].map(m => m[1]))];
+  const ids = [];
+  for (const m of String(text ?? "").matchAll(CITE_GROUP)) for (const id of m[0].slice(1, -1).split(/[,;]/)) ids.push(id.trim().replace(/^G:/i, ""));
+  return [...new Set(ids.filter(Boolean))];
 }
 
 // Remove [G:id] markers from the chat body (they live in /why), like the [D:xx] tags.
 export function stripCitations(text) {
-  return String(text ?? "").replace(/\s*\[G:[a-z0-9._-]+\]/gi, "");
+  return String(text ?? "").replace(new RegExp("\\s*" + CITE_GROUP.source, "gi"), "");
 }

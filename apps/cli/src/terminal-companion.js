@@ -149,7 +149,7 @@ const LRI = "\u2066", RLI = "\u2067", PDI = "\u2069";
 const AR = /[\u0600-\u06FF]/g;
 export const isArabicLine = s => (String(s).match(AR) ?? []).length > visible(s).replace(/\s/g, "").length * 0.3;
 // Raw grounding tags stay out of the chat body; /why keeps the evidence.
-export const stripTags = s => String(s).replace(/\s*\[(?:F\d+|D:[\w-]+|G:[\w.-]+|C|U)\]/g, "").replace(/\s+([.,،:؛])/g, "$1");
+export const stripTags = s => String(s).replace(/\s*\[\s*G:[\w.-]+(?:\s*[,;]\s*(?:G:)?[\w.-]+)*\s*\]/gi, "").replace(/\s*\[(?:F\d+|D:[\w-]+|G:[\w.-]+|C|U)\]/g, "").replace(/\s+([.,،:؛])/g, "$1");
 // Arabic lines: LTR runs (Latin, digits, times, GO phrases) are isolated with LRI…PDI,
 // each visual line is an RTL isolate, right-aligned to the answer column.
 export function formatAnswerLine(line, width) {
