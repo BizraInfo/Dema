@@ -54,7 +54,16 @@ test("status formatting includes consent boundary", () => {
 
 test("status identity and birth loop reuse one preloaded profile state", async () => {
   const profileState = {
-    profile: { preferred_name: "Mumu", name: "Legacy" },
+    profile: {
+      schema: "bizra.dema.profile.v0.1",
+      preferred_name: "Mumu",
+      name: "Legacy",
+      language_code: "en",
+      secondary_language_code: null,
+      memory_consent: "local",
+      hidden_autonomy: false,
+      device_label: "test",
+    },
   };
   const [status, face] = await Promise.all([
     statusWithLocalIdentity(
