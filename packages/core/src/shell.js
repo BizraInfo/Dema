@@ -790,12 +790,13 @@ export async function runShell({
 }
 
 // Explicit composer only: framing is a mode contract, never proof of paste origin.
-function createComposer(input, output) {
+export function createComposer(input, output, { paint, navigation = false } = {}) {
   const reader = new EventEmitter();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   const start = "\x1b[200~", end = "\x1b[201~";
-  const controls = [start, end, "\x1b[D", "\x1b[C", "\x1b[H", "\x1b[F", "\x1b[1~", "\x1b[4~", "\x1bOH", "\x1bOF", "\x1b[3~"];
+  const navigationKeys = ["\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "\x1b[5~", "\x1b[6~", "\x1b[Z"];
+  const controls = [start, end, "\x1b[D", "\x1b[C", "\x1b[H", "\x1b[F", "\x1b[1~", "\x1b[4~", "\x1bOH", "\x1bOF", "\x1b[3~", ...(navigation ? navigationKeys : [])];
   const priorRaw = Boolean(input.isRaw);
   let text = "", pending = "", prompt = PROMPT, cursor = 0;
   let paste = false, payload = false, stopped = false, suspended = false, active = false, scheduled = false, skipLF = false;
@@ -829,7 +830,9 @@ function createComposer(input, output) {
     let left = "", right = "", first = cursor, last = cursor;
     while (first > 0 && Buffer.byteLength(display(all[first - 1]) + left) <= Math.floor(budget / 2)) left = display(all[--first]) + left;
     while (last < all.length && Buffer.byteLength(right + display(all[last])) <= budget - Buffer.byteLength(left)) right += display(all[last++]);
-    output.write(`\r\x1b[2K${prompt}${first ? "<" : ""}${left}\x1b7${right}${last < all.length ? ">" : ""}\x1b8`);
+    const row = `\r\x1b[2K${prompt}${first ? "<" : ""}${left}\x1b7${right}${last < all.length ? ">" : ""}\x1b8`;
+    if (paint) paint(row);
+    else output.write(row);
   }
   function insert(value) {
     const all = parts();
@@ -872,7 +875,7 @@ function createComposer(input, output) {
                   if (stopped || suspended || paste || pending !== "\x1b") return;
                   pending = "";
                   reset();
-                  output.write("\n");
+                  if (!paint) output.write("\n");
                   reader.emit("input-cancel", "operator_pressed_escape");
                 }, 25);
               }
@@ -883,6 +886,11 @@ function createComposer(input, output) {
           pending = pending.slice(key.length);
           if (key === end) throw new Error("unexpected_paste_terminator");
           if (key === start) { paste = true; payload = true; continue; }
+          if (navigation && navigationKeys.includes(key)) {
+            if (key === "\x1b[Z") reset();
+            reader.emit("navigation", key);
+            continue;
+          }
           const all = parts();
           if (key === "\x1b[D") cursor = Math.max(0, cursor - 1);
           else if (key === "\x1b[C") cursor = Math.min(all.length, cursor + 1);
@@ -899,7 +907,9 @@ function createComposer(input, output) {
           skipLF = character === "\r";
           const line = text, framed = payload;
           reset();
-          output.write("\n");
+          if (!paint) output.write("\n");
+          // Bytes queued with a submit cannot approve the screen it opens.
+          if (navigation) pending = "";
           reader.emit("line", line, framed);
           scheduled = true;
           setImmediate(pump);
@@ -907,6 +917,12 @@ function createComposer(input, output) {
         }
         if (character === "\x04") { reader.close(); return; }
         if (character === "\x03") { reset(); pending = ""; reader.emit("input-cancel", "operator_cancelled_composition"); break; }
+        if (navigation && character === "\t") {
+          reset();
+          pending = pending.slice(1);
+          reader.emit("navigation", character);
+          continue;
+        }
         if (character === "\x7f" || character === "\b") {
           const all = parts();
           if (cursor) all.splice(--cursor, 1);
@@ -940,6 +956,10 @@ function createComposer(input, output) {
   };
   const onError = () => fail("composer_input_error");
   reader.setPrompt = value => { prompt = value; };
+  if (navigation) reader.setDraft = value => {
+    text = value;
+    cursor = parts().length;
+  };
   reader.prompt = render;
   reader.pause = () => {
     clearEscTimer();

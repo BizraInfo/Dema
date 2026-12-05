@@ -508,6 +508,11 @@ async function dispatch(argv, { interactive = false } = {}) {
       !process.env.DEMA_NO_TUI &&
       process.env.NODE_ENV !== "test"
     ) {
+      if (process.env.TERM !== "dumb" && !process.stdin.readableEncoding &&
+          typeof process.stdin.setRawMode === "function") {
+        const { runTerminalWorkspace } = await import("./terminal-workspace.js");
+        return runTerminalWorkspace();
+      }
       return runActiveKernel({ interactive: true });
     }
     const wantJson =
