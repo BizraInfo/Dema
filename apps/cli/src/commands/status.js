@@ -35,7 +35,7 @@ export async function cmd_status(ctx) {
     loadBirthLoopFace(home, profileState),
   ]);
   const color = argv.includes("--no-color") ? false : shouldUseColor();
-  console.log(formatStatus(status, { color, node_state }));
+  process.stdout.write(`${formatStatus(status, { color, node_state })}\n`);
   process.exit(process.exitCode ?? 0);
 }
 
