@@ -186,6 +186,7 @@ export async function runShell({
   homeProvider = null,
   registeredCommands = SHELL_REGISTERED_COMMANDS,
   inputMode = "literal",
+  term = process.env.TERM,
 } = {}) {
   if (typeof dispatchCommand !== "function") {
     throw new Error("runShell requires a dispatchCommand(argv) function.");
@@ -206,7 +207,7 @@ export async function runShell({
   let chatBannerShown = false;
   async function showHome({ details = false } = {}) {
     const spinner = createSpinner({ stdout: output, label: "Opening your local workspace",
-      suppressed: !isTTY || Boolean(process.env.NO_COLOR) || Boolean(process.env.CI) || process.env.TERM === "dumb",
+      suppressed: !isTTY || Boolean(process.env.NO_COLOR) || Boolean(process.env.CI) || term === "dumb",
     });
     let text;
     spinner.start();
@@ -239,7 +240,7 @@ export async function runShell({
   if (isTTY) output.write("Write a goal or command. Review before sending. Ctrl+D leaves Dema.\n");
 
   const composing = inputMode === "composer" && isTTY && typeof input.setRawMode === "function" &&
-    !input.readableEncoding && process.env.TERM !== "dumb";
+    !input.readableEncoding && term !== "dumb";
   const currentWidth = () => shellWidth(output);
   if (inputMode === "composer") {
     writeWrapped(

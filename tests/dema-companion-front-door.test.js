@@ -290,7 +290,7 @@ async function composerFixture(t) {
   const calls = [];
   let text = "";
   output.on("data", (chunk) => { text += chunk; });
-  const done = runShell({ input, output, inputMode: "composer", noBanner: true,
+  const done = runShell({ input, output, inputMode: "composer", term: "xterm-256color", noBanner: true,
     installSigintHandler: false, homeProvider: async () => "Home",
     dispatchCommand: async (argv) => {
       calls.push({ argv, raw: input.isRaw });
@@ -475,7 +475,7 @@ async function wideComposerFixture(t, { columns = 80, registeredCommands } = {})
   const calls = [];
   let text = "";
   output.on("data", (chunk) => { text += chunk.toString(); });
-  const done = runShell({ input, output, inputMode: "composer", noBanner: true,
+  const done = runShell({ input, output, inputMode: "composer", term: "xterm-256color", noBanner: true,
     installSigintHandler: false, registeredCommands,
     homeProvider: async () => "Home",
     dispatchCommand: async (argv) => { calls.push({ argv, raw: input.isRaw }); },
