@@ -112,7 +112,10 @@ class Voice {
 
 async function answer(question, brief, history, ui, voice, voiceOn) {
   recordAsked(question);
-  const messages = [{ role: "system", content: companionSystemPrompt(brief) }, ...history.slice(-6), { role: "user", content: question }];
+  const arabic = (question.match(/[\u0600-\u06FF]/g) ?? []).length > question.length * 0.2;
+  const langRule = arabic ? "This message is in Arabic: reply in Egyptian colloquial Arabic (عامية مصرية), not MSA."
+    : "This message is in English: reply in English.";
+  const messages = [{ role: "system", content: companionSystemPrompt(brief) + "\n\n" + langRule }, ...history.slice(-6), { role: "user", content: question }];
   const frames = ["◐", "◓", "◑", "◒"]; let f = 0, started = false;
   const spin = ui.tty ? setInterval(() => { if (!started) ui.write(`\r  ${paint(C.jade, frames[f++ % 4])} ${dim("thinking locally on Gemma4-12B…")}`); }, 90) : null;
   let col = 0; const width = ui.width - 8;
