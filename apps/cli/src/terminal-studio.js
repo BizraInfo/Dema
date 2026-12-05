@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { runJob } from "./terminal-workspace.js";
 import { OPEN_REQUIREMENT, PREREQUISITE, rankExtractivePassages, sanitizeAskCorpus } from "../../../packages/core/src/dema-ask-h3h4.js";
 
-const VIEWS = ["Conversation", "Library", "Workshop", "Readiness"];
+const VIEWS = ["Conversation", "Library", "Workshop", "Readiness", "Journey"];
 const COL = { ink: "F3EEE2", quiet: "AAB8BF", line: "718992", jade: "87E6BE", gold: "F1CA81", rose: "FFB4A8" };
 const clean = value => String(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
 const count = n => new Intl.NumberFormat("en").format(n);
@@ -21,6 +21,7 @@ export function companionIntent(line, awaitingFolder = false) {
   if (/^(?:doctor|readiness|check (?:readiness|my node))$/.test(verb)) return { type: "doctor" };
   if (/^(?:library|(?:show )?(?:my |the )?last count)$/.test(verb)) return { type: "library" };
   if (/^(?:home|conversation)$/.test(verb)) return { type: "home" };
+  if (/^(?:my )?journey$/.test(verb)) return { type: "journey" };
   if (/^(?:help|actions|\?)$/.test(text)) return { type: "help" };
   if (awaitingFolder) return { type: "invalid" };
   if (/^(?:go:|ask(?:\s|$)|count\b|(?:delete|remove|write|edit|move|run|execute|install|send|publish|invent|generate)\b)/i.test(text)) {
@@ -247,7 +248,9 @@ export async function runCompanionStudio(libraryPath) {
       const selecting = state.focus === "tabs" && state.selected === i;
       return selecting ? gold("› " + label) : i === state.view ? jade("● " + label) : quiet("  " + label);
     }).join(width > 60 ? "    " : " ");
-    return [surface("28;44;48", pad(fit(top, width), width)), "", fit("  " + tabs, width), color("line", "─".repeat(width))];
+    const current = VIEWS[state.focus === "tabs" ? state.selected : state.view];
+    const navigation = visibleWidth(tabs) + 2 <= width ? tabs : current;
+    return [surface("28;44;48", pad(fit(top, width), width)), "", fit("  " + navigation, width), color("line", "─".repeat(width))];
   });
 
   function savedCard(width, full = false) {
@@ -320,7 +323,18 @@ export async function runCompanionStudio(libraryPath) {
           ...(skipped.unreadable ? [gold(`Partial count  ·  ${count(skipped.unreadable)} unreadable locations`)] : []));
       }
     } else if (state.view === 2) lines = ["", ...savedCard(width, true)];
-    else {
+    else if (state.view === 4) {
+      const saved = answer();
+      const recovered = governed?.status === "RECOVERED";
+      lines = ["", rule(Math.max(4, width - 4), "Your journey"), "",
+        ...(saved ? [jade("Continue your research"), ink(clean(answerParts(saved).question)),
+          ...(saved.historical_repository ? [quiet("Saved during a previous release")] : [])] :
+          [ink("No verified research answer is available.")]),
+        ...(recovered ? ["", jade("Inventory verified"),
+          ink(`${count(governed.result.counts.files)} files in the approved folder. Open Library for the receipt.`)] : []),
+        "", ...(saved ? [gold("Ctrl+R") + ink("  Review the saved answer")] :
+          [ink("Ask “check readiness” to see what’s available.")])];
+    } else {
       lines = ["", rule(Math.max(4, width - 4), "Readiness"), "", ...(state.doctor ? [
         ink(clean(state.doctor.verdict)), "",
         ...state.doctor.predicates.flatMap(p => [
@@ -517,6 +531,7 @@ export async function runCompanionStudio(libraryPath) {
       state.view = 0;
       turn("Dema", answerFromVerifiedSavedContext(target, state.continuity, { previousQuestion }).text);
     } else if (type === "library") changeView(1);
+    else if (type === "journey") changeView(4);
     else if (type === "home") changeView(0);
     else if (type === "workshop" || type === "doctor") start(type);
     else if (type === "help") showActions();
@@ -552,6 +567,7 @@ export async function runCompanionStudio(libraryPath) {
     if (overlay || state.active || ["review", "consent", "submitting"].includes(state.phase)) return;
     const actions = [
       { value: "workshop", label: "Open saved answer", description: "Workshop" },
+      { value: "journey", label: "Resume my work", description: "Journey" },
       { value: "folder", label: "Count a folder", description: "Metadata only" },
       { value: "library", label: "Open last count", description: "Library" },
       { value: "doctor", label: "Check readiness", description: "Readiness" },

@@ -12,7 +12,7 @@ test("companion takes a local folder to review, including paths with spaces", ()
 });
 
 test("companion discovery admits only known read-only routes", () => {
-  for (const [text, type] of [["show saved answer", "workshop"], ["check readiness", "doctor"], ["library", "library"]]) {
+  for (const [text, type] of [["show saved answer", "workshop"], ["check readiness", "doctor"], ["library", "library"], ["my journey", "journey"]]) {
     assert.equal(companionIntent(text).type, type);
   }
   for (const text of ["GO: write history", "ask --consent anything", "delete /a", "invent a model response"]) {
