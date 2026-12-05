@@ -31,9 +31,17 @@ const baseline = (question, brief) => {
 const obs = await gatherCompanionObservations();
 const brief = buildCompanionBrief(obs, { now: Date.now() });
 const results = []; let maxPkg = 0;
+// Resume: keep results already measured in --out (same label) and skip those questions.
+const prior = (() => { try { const r = JSON.parse(readFileSync(out, "utf8")); return r.label === label ? r.results : []; } catch { return []; } })();
+results.push(...prior);
 for (const q of fx.questions) {
-  let t = pkg();
-  while (t != null && t >= 85) { if (t >= 90) { console.error(`stop: package ${t} °C`); process.exitCode = 3; break; } await sleep(15000); t = pkg(); }
+  if (results.some(r => r.id === q.id)) continue;
+  // Heat-safe: cool below 75 °C before every question; if it will not drop below 85 °C within 5 min, stop.
+  const t0 = Date.now(); let t = pkg();
+  while (t != null && t >= 75) {
+    if (Date.now() - t0 > 300000 && t >= 85) { console.error(`stop: package ${t} °C after 5 min of cooling`); process.exitCode = 3; break; }
+    await sleep(10000); t = pkg();
+  }
   if (process.exitCode === 3) break;
   const messages = build ? build(q.q, brief, []).messages : baseline(q.q, brief);
   let text = "", res = null, err = null;
@@ -45,7 +53,9 @@ for (const q of fx.questions) {
   results.push({ ...s, q: q.q, answer: shown, cited, first_token_ms: res?.first_token_ms ?? null, total_ms: res?.total_ms ?? null, error: err });
   maxPkg = Math.max(maxPkg, pkg() ?? 0);
   console.log(`${s.pass ? "PASS" : "FAIL"} ${q.id}${s.missing.length ? "  missing: " + s.missing.join(" ; ") : ""}${s.forbidden.length ? "  forbidden: " + s.forbidden.join(",") : ""}`);
-  await sleep(3000);
+  await sleep(5000);
+  if (pkg() >= 90) console.error(`note: package reached ${pkg()} °C after ${q.id}; cooling before the next question`);
+  writeFileSync(out, JSON.stringify({ label, partial: true, results }, null, 1));
 }
 const summary = summarize(results);
 const ft = results.map(r => r.first_token_ms).filter(Number.isFinite).sort((a, b) => a - b);
