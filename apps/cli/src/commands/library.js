@@ -197,7 +197,8 @@ export async function cmd_library(ctx) {
     writeFileSync(out, JSON.stringify(census, null, 2));
     process.stderr.write(`wrote ${out}\n`);
   }
-  console.log(wantJson ? JSON.stringify(census, null, 2) : renderSummary(census));
+  const { records, ...summary } = census;
+  console.log(wantJson ? JSON.stringify(argv.includes("--summary-only") ? summary : census, null, 2) : renderSummary(census));
   const exitCode = census.skipped.unreadable > 0 ? 1 : 0;
   if (!ctx.interactive) process.exitCode = exitCode;
   return exitCode;

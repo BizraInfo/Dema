@@ -1,0 +1,418 @@
+import { pathToFileURL } from "node:url";
+import { basename } from "node:path";
+import { runJob } from "./terminal-workspace.js";
+
+const VIEWS = ["Conversation", "Library", "Workshop", "Readiness"];
+const COL = { ink: "F3EEE2", quiet: "AAB8BF", line: "718992", jade: "87E6BE", gold: "F1CA81", rose: "FFB4A8" };
+const clean = value => String(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+const count = n => new Intl.NumberFormat("en").format(n);
+const MAX_INPUT = 4_096;
+
+export function companionIntent(line, awaitingFolder = false) {
+  if (Buffer.byteLength(line) > MAX_INPUT || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line)) return { type: "invalid" };
+  const text = line.trim();
+  const verb = text.toLowerCase().replace(/^\//, "").replace(/[.?!]+$/, "");
+  const path = (awaitingFolder && text.startsWith("/") ? text :
+    text.match(/^(?:\/count|count(?: the)? folder|count files in|count)\s+(\/.*)$/iu)?.[1]);
+  if (path) return { type: "preview", path };
+  if (/^(?:count|count (?:a |the )?folder|count my files|explore)$/.test(verb)) return { type: "folder" };
+  if (/^(?:workshop|return|(?:show |open )?(?:my |the )?saved answer|where (?:did we|we) (?:leave off|left off))$/.test(verb)) return { type: "workshop" };
+  if (/^(?:doctor|readiness|check (?:readiness|my node))$/.test(verb)) return { type: "doctor" };
+  if (/^(?:library|(?:show )?(?:my |the )?last count)$/.test(verb)) return { type: "library" };
+  if (/^(?:home|conversation)$/.test(verb)) return { type: "home" };
+  if (/^(?:help|actions|\?)$/.test(text)) return { type: "help" };
+  return { type: awaitingFolder ? "invalid" : "unknown" };
+}
+
+function answerParts(answer) {
+  const [lead, ...rest] = answer.answer.split("\n");
+  const hasQuestion = lead.startsWith("Question: ");
+  return {
+    question: hasQuestion ? lead.slice(10) : "Saved research answer",
+    body: (hasQuestion ? rest : [lead, ...rest]).filter(line => !/^Cited sources \(\d+\):/.test(line)),
+  };
+}
+
+export async function runCompanionStudio(libraryPath) {
+  const {
+    TuiAltScreen, ProcessTerminal, VStack, HStack, ScrollView, Text, Input, SelectList, Box,
+    matchesKey, visibleWidth, truncateToWidth,
+  } = await import(pathToFileURL(libraryPath).href);
+  const terminal = new ProcessTerminal();
+  const tui = new TuiAltScreen(terminal, true, undefined, { mouse: false, copyOnSelect: false });
+  const color = (tone, value, bold = false) => process.env.NO_COLOR ? value :
+    `\x1b[${bold ? "1;" : ""}38;2;${COL[tone].match(/../g).map(c => parseInt(c, 16)).join(";")}m${value}\x1b[0m`;
+  const ink = s => color("ink", s);
+  const quiet = s => color("quiet", s);
+  const jade = s => color("jade", s, true);
+  const gold = s => color("gold", s, true);
+  const rose = s => color("rose", s, true);
+  const surface = (rgb, text) => {
+    if (process.env.NO_COLOR) return text;
+    const fill = `\x1b[48;2;${rgb}m`;
+    return fill + text.replaceAll("\x1b[0m", "\x1b[0m" + fill) + "\x1b[49m";
+  };
+  const wide = () => terminal.columns >= 105 && terminal.rows >= 25;
+  const rule = (width, label, tone = jade) => {
+    const prefix = `─  ${label}  `;
+    return color("line", "─  ") + tone(label) + color("line", "  " + "─".repeat(Math.max(0, width - visibleWidth(prefix))));
+  };
+  const fit = (line, width) => visibleWidth(line) <= width ? line : truncateToWidth(line, width);
+  const pad = (line, width) => line + " ".repeat(Math.max(0, width - visibleWidth(line)));
+  const asText = (lines, width) => new Text(lines.join("\n"), 0, 0).render(width);
+  const inset = (lines, width) => asText(lines, Math.max(1, width - 4)).map(line => "  " + line);
+  const card = (lines, width, rgb = "32;48;52") => {
+    const inner = Math.max(1, Math.min(72, width - 5));
+    return asText(["", ...lines, ""], inner).map(line =>
+      surface(rgb, jade(" ▏") + " " + pad(line, inner) + " "));
+  };
+
+  const state = { view: 0, focus: "composer", selected: 0, turns: [], continuity: null, census: null,
+    doctor: null, phase: "opening", target: "", active: null, issue: null, detail: false };
+  let initialRead;
+  let overlay;
+  let stopped = false;
+
+  const input = new Input({
+    prompt: jade("  ❯  "),
+    placeholder: "Tell DEMA what you want to do…",
+    placeholderStyle: quiet,
+  });
+  // Pi owns line editing. The workspace validates a complete paste before it reaches the editor.
+  const edit = input.handleInput.bind(input);
+  const restoreDraft = text => {
+    input.setValue(text);
+    edit("\x05");
+  };
+  input.handleInput = data => {
+    const paste = data.match(/^\x1b\[200~([\s\S]*)\x1b\[201~$/);
+    if (paste && (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(paste[1]) ||
+        Buffer.byteLength(input.getValue() + paste[1]) > MAX_INPUT)) {
+      state.issue = { title: "Paste needs one line", detail: "Paste a single folder path or a short request. Your draft is still here." };
+      render();
+      return;
+    }
+    if (paste || Buffer.byteLength(input.getValue()) < MAX_INPUT || /^[\x00-\x1f\x7f]/.test(data)) edit(data);
+  };
+
+  const answer = () => state.continuity?.continuity.status === "VERIFIED" &&
+    state.continuity.saved_answer?.ok ? state.continuity.saved_answer : null;
+  const season = () => state.continuity?.continuity.status === "VERIFIED" ? state.continuity.season.id : "";
+  const turn = (who, text) => {
+    state.turns = [...state.turns, { who, text }].slice(-12);
+  };
+  const component = render => ({ invalidate() {}, render });
+  const header = component(width => {
+    const brand = jade("  ◈  DEMA") + quiet("   /   Your local workspace");
+    const mode = quiet("LOCAL  ·  READ ONLY  ");
+    const top = width >= 64 ? pad(brand, width - visibleWidth(mode)) + mode : jade("  ◈  DEMA");
+    const tabs = VIEWS.map((label, i) => {
+      const selecting = state.focus === "tabs" && state.selected === i;
+      return selecting ? gold("› " + label) : i === state.view ? jade("● " + label) : quiet("  " + label);
+    }).join(width > 60 ? "    " : " ");
+    return [surface("28;44;48", pad(fit(top, width), width)), "", fit("  " + tabs, width), color("line", "─".repeat(width))];
+  });
+
+  function savedCard(width, full = false) {
+    const saved = answer();
+    if (!saved) {
+      const reason = state.continuity?.hold?.why;
+      const messages = {
+        repository_commit_mismatch: "This Season belongs to another release. Open it with its matching DEMA release.",
+        season_selection_invalid: "The Season selection could not be read. Use the existing Season selection command.",
+        ask_receipt_verification_failed: "The saved answer could not be verified. Check its original Ask receipt.",
+      };
+      return [rule(width, "Workshop"), "", quiet(state.phase === "opening" ?
+        "Checking for a saved answer…" : messages[reason] || "No verified answer is available in this workspace.")];
+    }
+    const { question, body } = answerParts(saved);
+    const sources = saved.source_refs.map(clean).join(", ");
+    const paragraphs = saved.source_refs.length === 1
+      ? body.map(line => line.startsWith("From " + saved.source_refs[0] + ": ") ?
+        line.slice(("From " + saved.source_refs[0] + ": ").length) : line)
+      : body;
+    if (full && state.detail) return [
+      rule(width - 4, "Source evidence", gold), "", ink(clean(question)), "",
+      ...saved.source_refs.flatMap((name, i) => [jade(clean(name)), quiet(clean(saved.source_hashes[i]))]),
+      "", quiet("ANSWER RECEIPT"), quiet(clean(saved.content_hash)),
+    ];
+    return [
+      ...card([jade(full ? "SAVED ANSWER" : "CONTINUE FROM YOUR LAST ANSWER"), "",
+        ink(clean(question)), "", jade("✓ Receipt verified") + quiet(`   ·   ${sources}`)], width - 4),
+      ...(full ? ["", ...paragraphs.flatMap(line => [ink(clean(line)), ""])] : []),
+    ];
+  }
+
+  const content = component(width => {
+    let lines;
+    if (state.view === 0) {
+      lines = ["", jade(answer() ? "Welcome back." : "Make yourself at home."),
+        ink(answer() ? "Pick up the last verified answer, or tell me what you need." :
+          "Tell me what you want to do with your local work."), "",
+        ...(!wide() && season() ? [quiet(`Season  /  ${clean(season())}`), ""] : []),
+        ...(answer() ? [...savedCard(width), "", gold("Ctrl+R") + ink("  Open saved answer"), ""] : []),
+        ...state.turns.flatMap(({ who, text }) => [`${who === "You" ? gold("You") : jade("Dema")}  ${ink(clean(text))}`, ""])];
+    } else if (state.view === 1) {
+      lines = ["", rule(Math.max(4, width - 4), "Library"), ""];
+      if (!state.census) lines.push(ink("Count a folder to see what’s in it."), quiet("The count uses file metadata."));
+      else {
+        const { totals, shelves, provenance, skipped } = state.census;
+        const kinds = Object.entries(shelves).filter(([, shelf]) => shelf.files > 0).sort((a, b) => b[1].files - a[1].files);
+        const columns = Math.max(4, Math.min(24, width - 34));
+        const maximum = kinds[0]?.[1].files || 1;
+        lines.push(...card([jade(clean(basename(provenance.roots[0]) || "/")),
+          jade(`${count(totals.files)} files`) + quiet(`   /   ${count(totals.bytes)} bytes`)], width - 4),
+          "", quiet("FILES BY CATEGORY"), "",
+          ...kinds.map(([name, shelf]) => {
+            const n = Math.max(1, Math.round(shelf.files / maximum * columns));
+            return pad(ink(name.replaceAll("_", " ")), 19) +
+              color("jade", "━".repeat(n)) + color("line", "─".repeat(columns - n)) + quiet("  " + count(shelf.files));
+          }), "", quiet("Metadata only  ·  " + clean(provenance.measured_at)),
+          ...(skipped.unreadable ? [gold(`Partial count  ·  ${count(skipped.unreadable)} unreadable locations`)] : []));
+      }
+    } else if (state.view === 2) lines = ["", ...savedCard(width, true)];
+    else {
+      lines = ["", rule(Math.max(4, width - 4), "Readiness"), "", ...(state.doctor ? [
+        ink(clean(state.doctor.verdict)), "",
+        ...state.doctor.predicates.flatMap(p => [
+          (p.status === "ok" ? jade("✓ ") : gold("· ")) + ink(clean(p.label)) + quiet(`  ${clean(p.status)}`),
+          ...(state.detail ? [quiet(clean(p.fix ?? p.note ?? p.reason ?? p.detail)), ""] : []),
+        ]),
+        "", quiet("Ctrl+E  Toggle check details"),
+      ] : [ink("Ask “check readiness” to see what this local workspace can do.")])];
+    }
+    if (state.phase === "review") lines.push("", ...reviewLines(width));
+    else if (state.phase === "running") {
+      lines.push("", gold("◆  Working"), ink(`${state.active?.view === "census" ? "Counting file metadata" :
+        state.active?.view === "doctor" ? "Checking readiness" : "Opening the saved answer"}…   Esc cancels`));
+    }
+    if (state.issue) lines.push("", ...card([rose(clean(state.issue.title)), ink(clean(state.issue.detail))], width - 4, "53;41;39"));
+    return inset(lines, width);
+  });
+
+  function reviewLines(width) {
+    return card([gold("REVIEW FOLDER COUNT"), "", ink(clean(state.target)),
+      quiet("File metadata only. Contents stay unread."), "",
+      gold("Ctrl+Y  Count this folder") + quiet("    Esc  Edit path")], width - 4, "49;45;34");
+  }
+
+  const context = component(width => asText([
+    rule(width, "Continuity"), "", quiet("SEASON"),
+    ink(clean(season() || (state.phase === "opening" ? "Checking…" : "No verified Season"))), "",
+    quiet("LAST VERIFIED RESULT"), answer() ? jade("Saved research answer") : quiet("No saved answer"),
+    ...(answer() ? [quiet("Source  /  " + answer().source_refs.map(clean).join(", "))] : []),
+    ...(answer() && state.continuity.mission?.next_safe_action === "REVIEW_SAVED_ANSWER"
+      ? ["", quiet("NEXT FROM THIS CHECKPOINT"), ink("Review the saved answer")] : []),
+    "", rule(width, "In this session"), "",
+    ink(state.census ? `${count(state.census.totals.files)} files counted` : "No folder counted yet"),
+    quiet("Conversation stays in this session."),
+  ], width));
+
+  const composer = component(width => {
+    const mode = state.focus === "tabs" ? "Navigation" : state.phase === "review" ? "Review" :
+      state.focus === "actions" ? "Actions" : "Conversation";
+    const next = state.focus === "tabs" ? "← →  choose   Enter  open   Esc  composer" :
+      state.focus === "actions" ? "↑ ↓  choose    Enter  open    Esc  composer" :
+      state.phase === "review" ? "Ctrl+Y  count    Esc  edit" :
+      state.phase === "running" ? "Esc  cancel" :
+      state.view === 2 && answer() ? `Ctrl+E  ${state.detail ? "answer" : "evidence"}    Tab  navigate    Ctrl+K  actions    Ctrl+D  close` :
+      "Enter  send    Tab  navigate    Ctrl+K  actions    Ctrl+D  close";
+    const result = [rule(width, mode, ["tabs", "actions"].includes(state.focus) || state.phase === "review" ? gold : jade),
+      ...input.render(width),
+      fit(quiet("  " + next), width)];
+    return result;
+  });
+
+  const transcript = new ScrollView(content, { primary: true, follow: "end", overscroll: "chain" });
+  const body = new HStack([
+    { component: transcript, basis: 0, grow: 1, minSize: 1 },
+    { component: new Text(" "), basis: 3, visible: wide },
+    { component: context, basis: 32, visible: wide },
+    { component: new Text(" "), basis: 2, visible: wide },
+  ]);
+  tui.setLayoutRoot(new VStack([
+    { component: header, basis: "auto" },
+    { component: body, basis: 0, grow: 1, minSize: 1 },
+    { component: composer, basis: "auto" },
+  ]));
+
+  function render() { if (!stopped) tui.requestRender(); }
+  function focus(next = "composer") {
+    state.focus = next;
+    tui.setFocus(next === "composer" ? input : null);
+    render();
+  }
+  function changeView(index) {
+    state.view = index;
+    state.detail = false;
+    state.issue = null;
+    tui.scrollToTop();
+    focus();
+  }
+
+  function issue(title, detail) { state.issue = { title, detail }; }
+  function start(view, path) {
+    if (state.active) return;
+    const job = { view, path };
+    state.phase = "running";
+    state.active = job;
+    state.issue = null;
+    job.child = runJob(job, (result, reason) => {
+      if (state.active !== job || stopped) return;
+      state.active = null;
+      state.phase = "ready";
+      if (result && view === "census" && result.skipped.unreadable && result.totals.files === 0) {
+        restoreDraft("count " + path);
+        issue("Couldn’t read that folder", "Check the path and your access. Edit the draft below, then press Enter to review again.");
+      } else if (!result) {
+        if (path) restoreDraft("count " + path);
+        issue(reason === "time_limit" ? "This check exceeded 15 seconds" : "This check returned no usable result",
+          path ? "Try a smaller folder or correct the path in your draft." : "Open Ctrl+K Actions to retry. Your saved state is unchanged.");
+      } else if (view === "census") {
+        state.census = result;
+        turn("Dema", `${count(result.totals.files)} files counted. ${result.skipped.unreadable ? "Some locations were unreadable." : "File contents stayed unread."}`);
+        changeView(1);
+      } else if (view === "workshop") {
+        state.continuity = result;
+        turn("Dema", answer() ? "The saved answer is open in Workshop." : "Workshop has no verified answer to reopen.");
+        changeView(2);
+      } else {
+        state.doctor = result;
+        turn("Dema", result.verdict);
+        changeView(3);
+      }
+      render();
+    }, { summaryOnly: true });
+    render();
+  }
+
+  function act(type, path) {
+    if (state.active || state.phase === "review") return;
+    state.issue = null;
+    state.phase = "ready";
+    if (type === "preview") {
+      state.phase = "review";
+      state.view = 0;
+      state.target = path;
+    } else if (type === "folder") {
+      state.phase = "folder";
+      state.view = 0;
+      turn("Dema", "Which folder should I count? Type or paste its absolute path.");
+    } else if (type === "library") changeView(1);
+    else if (type === "home") changeView(0);
+    else if (type === "workshop" || type === "doctor") start(type);
+    else if (type === "help") showActions();
+    else issue(type === "invalid" ? "I need one absolute folder path" : "I can help with local work here",
+      "Try “count a folder”, “show saved answer”, or “check readiness”.");
+    render();
+  }
+  input.onSubmit = text => {
+    if (state.active || state.phase === "review" || !text.trim()) return;
+    const instruction = companionIntent(text, state.phase === "folder");
+    if (instruction.type === "invalid" || instruction.type === "unknown") {
+      issue(instruction.type === "invalid" ? "I need one absolute folder path" : "I can help with local work here",
+        "Try “count a folder”, “show saved answer”, or “check readiness”.");
+      render();
+      return;
+    }
+    input.setValue("");
+    turn("You", text);
+    act(instruction.type, instruction.path);
+  };
+
+  function showActions() {
+    if (overlay || state.active || state.phase === "review") return;
+    const list = new SelectList([
+      { value: "workshop", label: "Open saved answer", description: "Workshop" },
+      { value: "folder", label: "Count a folder", description: "Metadata only" },
+      { value: "library", label: "Open last count", description: "Library" },
+      { value: "doctor", label: "Check readiness", description: "Readiness" },
+      { value: "home", label: "Back to conversation" },
+    ], 5, { selectedPrefix: jade, selectedText: jade, description: quiet, scrollInfo: quiet, noMatch: quiet });
+    const oldFocus = state.focus;
+    state.focus = "actions";
+    const close = () => { overlay?.hide(); overlay = null; focus(oldFocus); };
+    list.onCancel = close;
+    list.onSelect = item => { close(); focus(); act(item.value); };
+    const panel = new Box(2, 1, text => surface("38;53;58", text));
+    panel.addChild(new Text(gold("QUICK ACTIONS"), 0, 0));
+    panel.addChild(list);
+    panel.addChild(new Text(quiet("↑ ↓ Choose   Enter Open   Esc Back"), 0, 0));
+    overlay = tui.showOverlay(panel, { width: "73%", maxHeight: 10, anchor: "center" });
+    tui.setFocus(list);
+  }
+
+  await new Promise(resolve => {
+    function finish() {
+      if (stopped) return;
+      stopped = true;
+      initialRead?.kill();
+      state.active?.child.kill();
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.removeListener(signal, finish);
+      tui.stop();
+      resolve();
+    }
+    function cancel() {
+      if (state.focus === "tabs") focus();
+      else if (state.phase === "review") {
+        restoreDraft("count " + state.target);
+        state.target = "";
+        state.phase = "ready";
+        focus();
+      } else if (state.active) {
+        const job = state.active;
+        state.active = null;
+        state.phase = "ready";
+        job.child.kill();
+        if (job.path) restoreDraft("count " + job.path);
+        issue("Canceled", "You can edit your draft or choose another action.");
+        render();
+      } else if (state.issue) {
+        state.issue = null;
+        render();
+      }
+    }
+    tui.addInputListener(data => {
+      if (data.startsWith("\x1b[200~")) return state.focus === "composer" && state.phase !== "review" && !state.active
+        ? undefined : { consume: true };
+      if (matchesKey(data, "ctrl+d")) finish();
+      else if (overlay) return;
+      else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) cancel();
+      else if (matchesKey(data, "ctrl+k")) showActions();
+      else if (matchesKey(data, "ctrl+r") && answer() && state.phase !== "review" && !state.active) changeView(2);
+      else if (matchesKey(data, "ctrl+y") && state.phase === "review") start("census", state.target);
+      else if (matchesKey(data, "ctrl+e") && [2, 3].includes(state.view)) {
+        state.detail = !state.detail; tui.scrollToTop(); render();
+      } else if (matchesKey(data, "tab") && !state.active && state.phase !== "review") {
+        state.selected = state.view;
+        focus(state.focus === "tabs" ? "composer" : "tabs");
+      } else if (state.focus === "tabs") {
+        if (matchesKey(data, "left") || matchesKey(data, "right")) {
+          state.selected = (state.selected + (matchesKey(data, "left") ? -1 : 1) + VIEWS.length) % VIEWS.length;
+          render();
+        } else if (matchesKey(data, "enter")) {
+          const destination = state.selected;
+          changeView(destination);
+          if (destination === 3 && !state.doctor) start("doctor");
+        }
+      } else if (state.phase === "review" || state.active) {
+        return ["pageUp", "pageDown"].some(key => matchesKey(data, key)) ? undefined : { consume: true };
+      } else return;
+      return { consume: true };
+    });
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, finish);
+    try {
+      tui.setFocus(input);
+      tui.start();
+      initialRead = runJob({ view: "workshop" }, result => {
+        if (stopped) return;
+        if (!state.continuity) state.continuity = result;
+        if (state.phase === "opening") state.phase = "ready";
+        render();
+      });
+    } catch (error) {
+      finish();
+      throw error;
+    }
+  });
+}

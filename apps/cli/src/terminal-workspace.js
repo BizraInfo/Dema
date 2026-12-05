@@ -175,19 +175,19 @@ function layout(state, output) {
   return { content, height, width, room, maxScroll, scroll: Math.min(state.scroll, maxScroll) };
 }
 
-function runJob(job, callback) {
+export function runJob(job, callback, { summaryOnly = false } = {}) {
   const args = job.view === "census"
-    ? ["library", "census", "--root", job.path, "--json"]
+    ? ["library", "census", "--root", job.path, "--json", ...(summaryOnly ? ["--summary-only"] : [])]
     : [job.view === "workshop" ? "return" : "doctor", "--json"];
   const child = execFile(process.execPath, [CLI, ...args], { timeout: 15_000, maxBuffer: 512 * 1024 }, (error, stdout) => {
-    if (error && error.code !== 1) return callback(null);
+    if (error && error.code !== 1) return callback(null, error.killed ? "time_limit" : "command_unavailable");
     try {
       const parsed = JSON.parse(stdout);
       const ok = job.view === "census" ? parsed.totals && parsed.skipped && parsed.shelves && parsed.provenance :
         job.view === "doctor" ? typeof parsed.verdict === "string" && Array.isArray(parsed.predicates) : parsed.continuity;
-      callback(ok ? parsed : null);
+      callback(ok ? parsed : null, ok ? undefined : "result_unreadable");
     } catch {
-      callback(null);
+      callback(null, "result_unreadable");
     }
   });
   return child;

@@ -510,6 +510,10 @@ async function dispatch(argv, { interactive = false } = {}) {
     ) {
       if (process.env.TERM !== "dumb" && !process.stdin.readableEncoding &&
           typeof process.stdin.setRawMode === "function") {
+        if (process.env.DEMA_PREVIEW_PI_TUI) {
+          const { runCompanionStudio } = await import("./terminal-studio.js");
+          return runCompanionStudio(process.env.DEMA_PREVIEW_PI_TUI);
+        }
         const { runTerminalWorkspace } = await import("./terminal-workspace.js");
         return runTerminalWorkspace();
       }
