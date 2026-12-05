@@ -43,3 +43,11 @@ test("citations are collected for /why and stripped from the chat body", () => {
   assert.deepEqual(citedIds(t), ["founder.who", "core.bizra"]);
   assert.equal(stripCitations(t), "You are Mumo. BIZRA is the ecosystem.");
 });
+
+test("combined citations like [G:a, G:b] are credited in /why and hidden in the chat", async () => {
+  const { stripTags } = await import("../apps/cli/src/terminal-companion.js");
+  const t = "No riba [G:bizra.economy, G:bizra.riba]. Seed [G:core.name; G:bizra.roots].";
+  assert.deepEqual(citedIds(t), ["bizra.economy", "bizra.riba", "core.name", "bizra.roots"]);
+  assert.equal(stripCitations(t), "No riba. Seed.");
+  assert.equal(stripTags(t), "No riba. Seed.");
+});
