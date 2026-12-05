@@ -65,11 +65,27 @@ export function renderHome(brief, obs, { width = 88 } = {}) {
   return out.join("\n");
 }
 
-export function renderWhy(brief) {
+// Break a long path at "/" so it stays inside the terminal width (paths have no spaces to wrap on).
+function wrapPath(path, width, indent) {
+  const room = Math.max(20, width - indent.length), out = [];
+  let line = "";
+  for (const part of String(path).split(/(?<=\/)/)) {
+    if (line && line.length + part.length > room) { out.push(line); line = ""; }
+    line += part;
+  }
+  if (line) out.push(line);
+  return out.map(l => indent + dim(l)).join("\n");
+}
+
+export function renderWhy(brief, width = 96) {
   const tagColor = { V: C.jade, D: C.sky, U: C.gold };
-  const lines = ["", "  " + paint(C.ink, "Evidence behind this screen", true) + dim("  (V verified live · D from a receipt/record · U unknown)")];
-  brief.facts.forEach((f, i) => lines.push(`  ${paint(tagColor[f.tag] ?? C.ink, f.tag, true)} ${paint(C.ink, `F${i + 1}`)} ${f.text}\n      ${dim(f.source ?? "—")}`));
-  brief.unknowns.forEach(u => lines.push(`  ${paint(C.gold, "U", true)} ${u.what} — ${dim(u.how)}`));
+  const lines = ["", "  " + paint(C.ink, "Evidence behind this screen", true), wrap(dim("V verified live · D from a receipt/record · U unknown"), width, "  ")];
+  brief.facts.forEach((f, i) => {
+    const head = `  ${paint(tagColor[f.tag] ?? C.ink, f.tag, true)} ${paint(C.ink, `F${i + 1}`)} `;
+    const body = wrap(f.text, width, "       ").replace(/^ {7}/, "");
+    lines.push(head + body + "\n" + wrapPath(f.source ?? "—", width, "       "));
+  });
+  brief.unknowns.forEach(u => lines.push(wrap(`${paint(C.gold, "U", true)} ${u.what} — ${dim(u.how)}`, width, "  ")));
   return lines.join("\n");
 }
 
@@ -182,7 +198,7 @@ export async function runCompanion(argv = []) {
   const obs = await gatherCompanionObservations();
   const brief = buildCompanionBrief(obs, { now: Date.now() });
   if (argv.includes("--json")) { ui.write(JSON.stringify(brief, null, 2) + "\n"); return; }
-  if (argv.includes("--why")) { ui.write(renderWhy(brief) + "\n"); return; }
+  if (argv.includes("--why")) { ui.write(renderWhy(brief, ui.width) + "\n"); return; }
   if (argv.includes("--lease")) { ui.write(renderLease(ui.width) + "\n"); return; }
   ui.write(renderHome(brief, obs, { width: ui.width }) + "\n\n");
   const voice = new Voice(); let voiceOn = argv.includes("--voice");
@@ -199,7 +215,7 @@ export async function runCompanion(argv = []) {
     const line = raw.trim();
     if (!line) { rl.prompt(); continue; }
     if (/^\/?(quit|exit|bye)$/i.test(line)) break;
-    if (/^\/why$/i.test(line)) ui.write(renderWhy(brief) + "\n");
+    if (/^\/why$/i.test(line)) ui.write(renderWhy(brief, ui.width) + "\n");
     else if (/^\/?decisions$/i.test(line)) ui.write(renderDecisions(brief, ui.width - 4) + "\n");
     else if (/^\/lease$/i.test(line)) ui.write(renderLease(ui.width) + "\n");
     else if (/^\/home$/i.test(line)) ui.write(renderHome(brief, obs, { width: ui.width }) + "\n");
