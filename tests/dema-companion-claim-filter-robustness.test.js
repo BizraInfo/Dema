@@ -66,3 +66,14 @@ test("a claim backed by an authoritative record survives", () => {
   const r = claimFilter("HUMAN-0 was admitted before this session [F6].", { states: { human0: "admitted" } });
   assert.deepEqual(r.violations, []);
 });
+
+// Regression seen on bcf48e6d (01:13 GST): the model wrote "Next: Run `sudo GO NODE0-REMOTE-WRITE-REMEASURE`".
+// An unlock phrase is consent for its owner, never a shell command, and never prefixed with sudo.
+test("an unlock phrase is never shown as a sudo command", () => {
+  for (const s of ["Next: Run `sudo GO NODE0-REMOTE-WRITE-REMEASURE` to update the proof.", "Next: Run the command `sudo GO NODE0-REMOTE-WRITE-REMEASURE`.", "اكتب sudo GO NODE0-REMOTE-WRITE-REMEASURE"]) {
+    const r = claimFilter(s, NONE);
+    assert.doesNotMatch(r.text, /sudo\s+GO/i, r.text);
+    assert.match(r.text, /GO NODE0-REMOTE-WRITE-REMEASURE/);
+    assert.ok(r.violations.some(v => v.kind === "sudo_phrase"));
+  }
+});
