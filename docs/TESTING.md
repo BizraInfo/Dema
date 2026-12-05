@@ -86,6 +86,7 @@ node --test --test-name-pattern="bounded diagnostic" tests/status.test.js
 | `tests/dema-companion-front-door.test.js` | Compact home, reviewed input, and scoped metadata census. |
 | `tests/dema-contextual-intelligence.test.js` | Saved-context requests cover compound objectives, historical freshness and refusals for irrelevant or hostile data. |
 | `tests/dema-terminal-studio.test.js` | Studio interpretation and input controls for the local workspace. |
+| `tests/dema-companion-brief.test.js` | Companion return brief: persona greeting, memory continuity, one next step, V/D/U grounding, bidi-safe answer lines, draft-only mission lease. |
 | `tests/dema-terminal-workspace.test.js` | Keyboard navigation and state transitions in the fallback workspace. |
 | `tests/dema-terminal-workshop.test.js` | Reviewed research questions open scoped Ask before any corpus read. Read-only Workshop dispatch, Season selection refusal and fresh-process recovery of a consent-pinned local Ask receipt. The fixture checks source drift, wrong Season, memory policy and receipt tampering. |
 | `tests/return-quest-receipt-correspondence.test.js` | Receipt resolution, wrong or unbound attempts, and fail-closed action classification. |

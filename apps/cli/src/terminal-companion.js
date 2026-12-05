@@ -44,7 +44,8 @@ function box(title, lines, width, color) {
 export function renderHome(brief, obs, { width = 88 } = {}) {
   const w = Math.max(60, Math.min(width, 110));
   const out = [];
-  const preview = obs?.build && obs?.launcher?.installedShort !== obs.build.short ? `preview ${obs.build.short}` : "installed";
+  const sha = obs?.build?.short ?? obs?.launcher?.installedShort ?? "unknown";
+  const preview = obs?.build && obs?.launcher?.installedShort !== obs.build.short ? `preview ${sha}` : `installed ${sha}`;
   const left = `${paint(C.jade, "◉", true)} ${paint(C.ink, "DEMA", true)}  ${dim("·  Node0  ·  " + formatGst(Date.parse(brief.generated_at)))}`;
   out.push("", "  " + left + " ".repeat(Math.max(2, w - visible(left).length - preview.length - 4)) + dim(preview), "");
   out.push("  " + paint(C.ink, brief.greeting, true));
@@ -91,6 +92,21 @@ export function renderLease(width = 100) {
   ], width, C.sky);
 }
 
+const LRI = "\u2066", RLI = "\u2067", PDI = "\u2069";
+const AR = /[\u0600-\u06FF]/g;
+export const isArabicLine = s => (String(s).match(AR) ?? []).length > visible(s).replace(/\s/g, "").length * 0.3;
+// Raw grounding tags stay out of the chat body; /why keeps the evidence.
+export const stripTags = s => String(s).replace(/\s*\[(?:F\d+|D:[\w-]+|C|U)\]/g, "").replace(/\s+([.,،:؛])/g, "$1");
+// Arabic lines: LTR runs (Latin, digits, times, GO phrases) are isolated with LRI…PDI,
+// each visual line is an RTL isolate, right-aligned to the answer column.
+export function formatAnswerLine(line, width) {
+  const text = stripTags(line).trim();
+  if (!text) return [""];
+  if (!isArabicLine(text)) return wrap(text, width).split("\n");
+  const iso = t => t.replace(/["'`(]?[A-Za-z0-9][A-Za-z0-9 :._\-/"'`()+]*[A-Za-z0-9)"'`]|[A-Za-z0-9]/g, m => LRI + m + PDI);
+  return wrap(text.replace(/^Next:\s*/, "الخطوة الجاية: "), width).split("\n").map(l => " ".repeat(Math.max(0, width - [...l].length)) + RLI + iso(l) + PDI);
+}
+
 const speakable = s => s.replace(/\[(?:F\d+|D:[\w-]+|C|U)\]/g, "").replace(/[`*_#>]/g, "").replace(/\s+/g, " ").trim();
 
 class Voice {
@@ -118,14 +134,15 @@ async function answer(question, brief, history, ui, voice, voiceOn) {
   const messages = [{ role: "system", content: companionSystemPrompt(brief) + "\n\n" + langRule }, ...history.slice(-6), { role: "user", content: question }];
   const frames = ["◐", "◓", "◑", "◒"]; let f = 0, started = false;
   const spin = ui.tty ? setInterval(() => { if (!started) ui.write(`\r  ${paint(C.jade, frames[f++ % 4])} ${dim("thinking locally on Gemma4-12B…")}`); }, 90) : null;
-  let col = 0; const width = ui.width - 8;
+  const width = ui.width - 12; let pending = "";
+  const emit = raw => {
+    const isNext = /^\s*(Next:|الخطوة الجاية|التالي)/.test(raw);
+    for (const l of formatAnswerLine(raw, width)) ui.write("         " + (isNext ? paint(C.gold, l, true) : paint(C.ink, l)) + "\n");
+  };
   const onToken = tok => {
-    if (!started) { started = true; if (ui.tty) ui.write("\r\x1b[2K"); ui.write("  " + paint(C.jade, "Dema ›", true) + " "); col = 0; }
-    for (const ch of tok) {
-      if (ch === "\n") { ui.write("\n         "); col = 0; continue; }
-      if (col > width && ch === " ") { ui.write("\n         "); col = 0; continue; }
-      ui.write(paint(C.ink, ch)); col++;
-    }
+    if (!started) { started = true; if (ui.tty) ui.write("\r\x1b[2K"); ui.write("  " + paint(C.jade, "Dema ›", true) + "\n"); }
+    pending += tok; let nl;
+    while ((nl = pending.indexOf("\n")) >= 0) { emit(pending.slice(0, nl)); pending = pending.slice(nl + 1); }
   };
   let res;
   try { res = await streamLocalAnswer(messages, onToken); }
@@ -134,12 +151,14 @@ async function answer(question, brief, history, ui, voice, voiceOn) {
     if (spin) clearInterval(spin);
     if (ui.tty) ui.write("\r\x1b[2K");
     const text = deterministicAnswer(question, brief);
-    ui.write("  " + paint(C.gold, "Dema ›", true) + " " + wrap(text, ui.width - 10, "         ").trimStart() + "\n");
+    ui.write("  " + paint(C.gold, "Dema ›", true) + "\n");
+    for (const raw of text.split("\n")) for (const l of formatAnswerLine(raw, ui.width - 12)) ui.write("         " + l + "\n");
     ui.write("  " + dim(`local model unavailable (${String(e.message).slice(0, 60)}) · answered from verified facts only`) + "\n");
     return { text, fallback: true };
   }
   if (spin) clearInterval(spin);
-  ui.write("\n  " + dim(`local · Gemma4-12B · first word ${(res.first_token_ms / 1000).toFixed(2)}s · ${(res.total_ms / 1000).toFixed(1)}s · grounded in ${brief.facts.length} facts · no actions taken`) + "\n");
+  if (pending.trim()) emit(pending);
+  ui.write("  " + dim(`local · Gemma4-12B · first word ${(res.first_token_ms / 1000).toFixed(2)}s · ${(res.total_ms / 1000).toFixed(1)}s · grounded in ${brief.facts.length} facts · no actions taken`) + "\n");
   history.push({ role: "user", content: question }, { role: "assistant", content: res.text });
   if (voiceOn()) {
     const r = await voice.call({ op: "speak", text: speakable(res.text).slice(0, 700), play: true });

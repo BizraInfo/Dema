@@ -38,6 +38,10 @@ function tailText(path, bytes = 262_144) {
 
 export function readBuild() {
   const full = sh("git", ["-C", REPO, "rev-parse", "HEAD"])?.trim();
+  if (!full) { // running from an installed release (git archive): the sha is in the release dir name
+    const m = REPO.match(/releases\/[^/]*?-([0-9a-f]{8})(?:-|\/|$)/);
+    return m ? { short: m[1], full: null, branch: "release" } : null;
+  }
   return full ? { short: full.slice(0, 8), full, branch: sh("git", ["-C", REPO, "rev-parse", "--abbrev-ref", "HEAD"])?.trim() || null } : null;
 }
 

@@ -108,3 +108,18 @@ test("companion core stays kernel-pure (no I/O tokens)", () => {
   const src = readFileSync(new URL("../packages/core/src/dema-companion-brief.js", import.meta.url), "utf8");
   for (const t of ["node:fs", "node:net", "node:http", "node:child_process", "fetch"]) assert.equal(src.includes(t), false, t);
 });
+
+test("chat body hides raw grounding tags and isolates LTR runs inside Arabic lines", async () => {
+  const { formatAnswerLine, stripTags, isArabicLine } = await import("../apps/cli/src/terminal-companion.js");
+  assert.equal(stripTags("Re-measure the proof before 03:50 GST [D:rw]."), "Re-measure the proof before 03:50 GST.");
+  assert.equal(stripTags("sealed [F1] and healthy [F2]"), "sealed and healthy");
+  const en = formatAnswerLine("1. Approve the fix [D:redirect].", 80);
+  assert.deepEqual(en, ["1. Approve the fix."]);
+  const ar = formatAnswerLine("1. لازم تعيد القياس قبل الساعة 03:50 GST [D:rw].", 60);
+  assert.equal(ar.length, 1);
+  assert.ok(isArabicLine("لازم تعيد القياس قبل الساعة 03:50 GST"));
+  assert.ok(ar[0].includes("\u2067") && ar[0].endsWith("\u2069"), "RTL isolate wraps the line");
+  assert.ok(ar[0].includes("\u206603:50 GST\u2069"), "time + zone stay one LTR run");
+  assert.ok(!ar[0].includes("[D:rw]"));
+  assert.ok(ar[0].startsWith(" "), "Arabic block is right-aligned with leading pad");
+});
