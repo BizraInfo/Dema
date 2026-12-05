@@ -513,7 +513,7 @@ export async function runCompanionStudio(libraryPath) {
   function act(type, target, previousQuestion) {
     if (state.active || ["review", "consent", "submitting"].includes(state.phase)) return;
     state.issue = null;
-    state.phase = "ready";
+    if (state.phase !== "opening") state.phase = "ready";
     if (type === "preview") {
       state.phase = "review";
       state.view = 0;
