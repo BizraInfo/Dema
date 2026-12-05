@@ -309,7 +309,7 @@ function campaignArtifactDir(dir, campaignId) {
   return index >= 0 && parts[index + 1] === campaignId && parts[index + 2] === "artifacts";
 }
 
-async function persistMissionLeasePreview(dir, preview) {
+export async function persistMissionLeasePreview(dir, preview) {
   const realDir = await realpath(dir);
   if (!campaignArtifactDir(realDir, preview.source_binding.campaign_id)
       || realDir !== preview.source_binding.campaign_artifacts_dir) {

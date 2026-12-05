@@ -34,6 +34,8 @@ function answerParts(answer) {
 }
 
 export async function runCompanionStudio(libraryPath) {
+  const config = process.env.DEMA_HABITAT_DEMO;
+  const habitat = config ? await (await import("./terminal-habitat.js")).openHabitat(config) : null;
   const {
     TuiAltScreen, ProcessTerminal, VStack, HStack, ScrollView, Text, Input, SelectList, Box,
     matchesKey, visibleWidth, truncateToWidth,
@@ -69,6 +71,9 @@ export async function runCompanionStudio(libraryPath) {
 
   const state = { view: 0, focus: "composer", selected: 0, turns: [], continuity: null, census: null,
     doctor: null, phase: "opening", target: "", active: null, issue: null, detail: false };
+  let prepared;
+  let governed = habitat?.recover();
+  if (habitat && (governed.status === "RECOVERED" || !governed.ok)) state.view = 1;
   let initialRead;
   let overlay;
   let stopped = false;
@@ -104,7 +109,7 @@ export async function runCompanionStudio(libraryPath) {
   const component = render => ({ invalidate() {}, render });
   const header = component(width => {
     const brand = jade("  ◈  DEMA") + quiet("   /   Your local workspace");
-    const mode = quiet("LOCAL  ·  READ ONLY  ");
+    const mode = quiet(habitat ? "ISOLATED  ·  GOVERNED DEMO  " : "LOCAL  ·  READ ONLY  ");
     const top = width >= 64 ? pad(brand, width - visibleWidth(mode)) + mode : jade("  ◈  DEMA");
     const tabs = VIEWS.map((label, i) => {
       const selecting = state.focus === "tabs" && state.selected === i;
@@ -154,7 +159,18 @@ export async function runCompanionStudio(libraryPath) {
         ...state.turns.flatMap(({ who, text }) => [`${who === "You" ? gold("You") : jade("Dema")}  ${ink(clean(text))}`, ""])];
     } else if (state.view === 1) {
       lines = ["", rule(Math.max(4, width - 4), "Library"), ""];
-      if (!state.census) lines.push(ink("Count a folder to see what’s in it."), quiet("The count uses file metadata."));
+      if (habitat && governed?.status === "RECOVERED") {
+        const { result, receiptHash } = governed;
+        lines.push(...card([jade(`${count(result.counts.files)} files`) + quiet(`   /   ${count(result.total_file_bytes)} bytes`),
+          ink(clean(basename(result.canonical_root))),
+          jade("✓ Receipt verified")], width - 4), "",
+          quiet("Metadata only · one inventory permit"), "",
+          ...Object.entries(result.type_histogram).filter(([, n]) => n > 0).map(([kind, n]) =>
+            ink(`${kind.replaceAll("_", " ")}  ${count(n)}`)),
+          ...(result.counts.skipped ? ["", gold(`${count(result.counts.skipped)} entries skipped`)] : []),
+          "", quiet("RECEIPT"), quiet(receiptHash));
+      } else if (habitat && governed?.ok === false) lines.push(gold("Outcome needs review"), ink(habitatProblem(governed.reason)));
+      else if (!state.census) lines.push(ink("Count a folder to see what’s in it."), quiet("The count uses file metadata."));
       else {
         const { totals, shelves, provenance, skipped } = state.census;
         const kinds = Object.entries(shelves).filter(([, shelf]) => shelf.files > 0).sort((a, b) => b[1].files - a[1].files);
@@ -182,6 +198,15 @@ export async function runCompanionStudio(libraryPath) {
       ] : [ink("Ask “check readiness” to see what this local workspace can do.")])];
     }
     if (state.phase === "review") lines.push("", ...reviewLines(width));
+    else if (state.phase === "consent") lines.push("", ...card([
+      gold("AUTHORIZE ONE INVENTORY"), ink(clean(state.target)),
+      quiet("Metadata only. The isolated journal will retain the receipt."),
+      quiet(`Up to ${prepared.limits.max_entries} entries · ${prepared.limits.wall_clock_seconds}s · no model calls`),
+      quiet(`Expires ${prepared.preview.body.expires_at.slice(11, 19)} UTC`), "",
+      ink(prepared.preview.required_phrase),
+    ], width - 4, "49;45;34"));
+    else if (state.phase === "submitting") lines.push("", gold("Waiting for the mission runtime"),
+      quiet("The outcome is checked against the journal and receipt."));
     else if (state.phase === "running") {
       lines.push("", gold("◆  Working"), ink(`${state.active?.view === "census" ? "Counting file metadata" :
         state.active?.view === "doctor" ? "Checking readiness" : "Opening the saved answer"}…   Esc cancels`));
@@ -193,7 +218,8 @@ export async function runCompanionStudio(libraryPath) {
   function reviewLines(width) {
     return card([gold("REVIEW FOLDER COUNT"), "", ink(clean(state.target)),
       quiet("File metadata only. Contents stay unread."), "",
-      gold("Ctrl+Y  Count this folder") + quiet("    Esc  Edit path")], width - 4, "49;45;34");
+      gold(habitat ? "Ctrl+Y  Prepare scope and limits" : "Ctrl+Y  Count this folder") +
+        quiet("    Esc  Edit path")], width - 4, "49;45;34");
   }
 
   const context = component(width => asText([
@@ -210,14 +236,18 @@ export async function runCompanionStudio(libraryPath) {
 
   const composer = component(width => {
     const mode = state.focus === "tabs" ? "Navigation" : state.phase === "review" ? "Review" :
+      state.phase === "consent" ? "Exact approval" :
       state.focus === "actions" ? "Actions" : "Conversation";
     const next = state.focus === "tabs" ? "← →  choose   Enter  open   Esc  composer" :
       state.focus === "actions" ? "↑ ↓  choose    Enter  open    Esc  composer" :
-      state.phase === "review" ? "Ctrl+Y  count    Esc  edit" :
+      state.phase === "review" ? (habitat ? "Ctrl+Y  prepare approval    Esc  edit" : "Ctrl+Y  count    Esc  edit") :
+      state.phase === "consent" ? "Type the exact phrase, then Enter    Esc  cancel" :
+      state.phase === "submitting" ? "Waiting for the runtime to report" :
       state.phase === "running" ? "Esc  cancel" :
       state.view === 2 && answer() ? `Ctrl+E  ${state.detail ? "answer" : "evidence"}    Tab  navigate    Ctrl+K  actions    Ctrl+D  close` :
       "Enter  send    Tab  navigate    Ctrl+K  actions    Ctrl+D  close";
     const prompt = state.phase === "review" ? "Awaiting your approval." :
+      state.phase === "submitting" ? "Checking the journal and receipt." :
       state.phase === "running" ? "Checking your request." :
       state.focus === "tabs" || state.focus === "actions" ? "Your draft stays in the composer." : null;
     const result = [rule(width, mode, ["tabs", "actions"].includes(state.focus) || state.phase === "review" ? gold : jade),
@@ -254,6 +284,44 @@ export async function runCompanionStudio(libraryPath) {
   }
 
   function issue(title, detail) { state.issue = { title, detail }; }
+  function habitatProblem(reason) {
+    if (reason === "outside_demo_scope") return "This demo can only count its demo library. No inventory ran.";
+    if (reason === "inventory_already_recorded") return "The inventory is already recorded. Open Library to see it.";
+    if (reason === "OUTCOME_UNCERTAIN" || reason === "INCOMPLETE") {
+      return "The journal needs reconciliation. Reopen Library to inspect the recorded state. A count will not be retried.";
+    }
+    if (/expired|stale/.test(reason)) return "Approval is stale. Review the current scope before making a fresh request.";
+    return "The runtime could not verify this step. Check Library before trying again.";
+  }
+  async function prepareHabitat() {
+    state.phase = "submitting";
+    render();
+    try { prepared = await habitat.prepare(state.target); }
+    catch { prepared = { ok: false, reason: "preview_unavailable" }; }
+    state.phase = prepared.ok ? "consent" : "ready";
+    if (!prepared.ok) issue("Couldn’t prepare this inventory", habitatProblem(prepared.reason));
+    render();
+  }
+  async function acceptHabitat(phrase) {
+    if (phrase !== prepared.preview.required_phrase) {
+      issue("Approval phrase did not match", "Type the exact phrase shown above, or press Esc to cancel.");
+      render();
+      return;
+    }
+    input.setValue("");
+    state.phase = "submitting";
+    state.issue = null;
+    render();
+    let outcome;
+    try { outcome = await habitat.execute(prepared, phrase); }
+    catch { outcome = { ok: false, reason: "OUTCOME_UNCERTAIN" }; }
+    prepared = undefined;
+    governed = habitat.recover();
+    state.phase = "ready";
+    changeView(1);
+    if (!outcome.ok) issue("Inventory needs review", habitatProblem(outcome.reason));
+    render();
+  }
   function start(view, path) {
     if (state.active) return;
     const job = { view, path };
@@ -290,7 +358,7 @@ export async function runCompanionStudio(libraryPath) {
   }
 
   function act(type, path) {
-    if (state.active || state.phase === "review") return;
+    if (state.active || ["review", "consent", "submitting"].includes(state.phase)) return;
     state.issue = null;
     state.phase = "ready";
     if (type === "preview") {
@@ -298,9 +366,14 @@ export async function runCompanionStudio(libraryPath) {
       state.view = 0;
       state.target = path;
     } else if (type === "folder") {
-      state.phase = "folder";
       state.view = 0;
-      turn("Dema", "Which folder should I count? Type or paste its absolute path.");
+      if (habitat) {
+        state.target = habitat.folder;
+        state.phase = "review";
+      } else {
+        state.phase = "folder";
+        turn("Dema", "Which folder should I count? Type or paste its absolute path.");
+      }
     } else if (type === "library") changeView(1);
     else if (type === "home") changeView(0);
     else if (type === "workshop" || type === "doctor") start(type);
@@ -310,6 +383,8 @@ export async function runCompanionStudio(libraryPath) {
     render();
   }
   input.onSubmit = text => {
+    if (state.phase === "consent") { void acceptHabitat(text); return; }
+    if (state.phase === "submitting") return;
     if (state.active || state.phase === "review" || !text.trim()) return;
     const instruction = companionIntent(text, state.phase === "folder");
     if (instruction.type === "invalid" || instruction.type === "unknown") {
@@ -324,7 +399,7 @@ export async function runCompanionStudio(libraryPath) {
   };
 
   function showActions() {
-    if (overlay || state.active || state.phase === "review") return;
+    if (overlay || state.active || ["review", "consent", "submitting"].includes(state.phase)) return;
     const list = new SelectList([
       { value: "workshop", label: "Open saved answer", description: "Workshop" },
       { value: "folder", label: "Count a folder", description: "Metadata only" },
@@ -357,6 +432,13 @@ export async function runCompanionStudio(libraryPath) {
     }
     function cancel() {
       if (state.focus === "tabs") focus();
+      else if (state.phase === "consent") {
+        prepared = undefined;
+        input.setValue("");
+        state.phase = "ready";
+        issue("Approval canceled", "No permit was issued.");
+        focus();
+      }
       else if (state.phase === "review") {
         restoreDraft("count " + state.target);
         state.target = "";
@@ -376,17 +458,26 @@ export async function runCompanionStudio(libraryPath) {
       }
     }
     tui.addInputListener(data => {
+      if (state.phase === "submitting") return { consume: true };
+      if (state.phase === "consent" && data.startsWith("\x1b[200~")) {
+        issue("Type the exact approval phrase", "Pasted text stays outside the approval field.");
+        render();
+        return { consume: true };
+      }
       if (data.startsWith("\x1b[200~")) return state.focus === "composer" && state.phase !== "review" && !state.active
         ? undefined : { consume: true };
       if (matchesKey(data, "ctrl+d")) finish();
       else if (overlay) return;
       else if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) cancel();
       else if (matchesKey(data, "ctrl+k")) showActions();
-      else if (matchesKey(data, "ctrl+r") && answer() && state.phase !== "review" && !state.active) changeView(2);
-      else if (matchesKey(data, "ctrl+y") && state.phase === "review") start("census", state.target);
+      else if (matchesKey(data, "ctrl+r") && answer() && !["review", "consent"].includes(state.phase) && !state.active) changeView(2);
+      else if (matchesKey(data, "ctrl+y") && state.phase === "review") {
+        if (habitat) void prepareHabitat();
+        else start("census", state.target);
+      }
       else if (matchesKey(data, "ctrl+e") && [2, 3].includes(state.view)) {
         state.detail = !state.detail; tui.scrollToTop(); render();
-      } else if (matchesKey(data, "tab") && !state.active && state.phase !== "review") {
+      } else if (matchesKey(data, "tab") && !state.active && !["review", "consent"].includes(state.phase)) {
         state.selected = state.view;
         focus(state.focus === "tabs" ? "composer" : "tabs");
       } else if (state.focus === "tabs") {
