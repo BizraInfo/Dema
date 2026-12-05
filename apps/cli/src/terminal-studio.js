@@ -329,11 +329,11 @@ export async function runCompanionStudio(libraryPath) {
       lines = ["", rule(Math.max(4, width - 4), "Your journey"), "",
         ...(saved ? [jade("Continue your research"), ink(clean(answerParts(saved).question)),
           ...(saved.historical_repository ? [quiet("Saved during a previous release")] : [])] :
-          [ink("No verified research answer is available.")]),
+          [ink(state.phase === "opening" ? "Checking your saved research…" : "No verified research answer is available.")]),
         ...(recovered ? ["", jade("Inventory verified"),
-          ink(`${count(governed.result.counts.files)} files in the approved folder. Open Library for the receipt.`)] : []),
+          ink(`${count(governed.result.counts.files)} ${governed.result.counts.files === 1 ? "file" : "files"} in the approved folder. Open Library for the receipt.`)] : []),
         "", ...(saved ? [gold("Ctrl+R") + ink("  Review the saved answer")] :
-          [ink("Ask “check readiness” to see what’s available.")])];
+          state.phase === "opening" ? [] : [ink("Ask “check readiness” to see what’s available.")])];
     } else {
       lines = ["", rule(Math.max(4, width - 4), "Readiness"), "", ...(state.doctor ? [
         ink(clean(state.doctor.verdict)), "",
