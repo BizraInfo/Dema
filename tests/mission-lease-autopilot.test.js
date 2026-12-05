@@ -15,7 +15,7 @@ import {
 import { appendEvent, appendMissionLeaseEvent, loadEvents, reconstruct } from "../scripts/genesis/urp0-store.mjs";
 import {
   admissionCard, admitHuman0, grantMissionLease, missionConsentCard, readMissionLease,
-  revokeMissionLease, runMissionLease,
+  revokeMissionLease, runMissionLease, readVerifiedMissionLeaseInventory,
 } from "../scripts/genesis/urp0-runtime.mjs";
 
 const asyncNode = promisify(execFile);
@@ -171,6 +171,31 @@ test("one bound operator grant carries a real inventory, PAT fixture suggestion 
   assert.deepEqual(rerun.results, done.results);
   assert.equal(calls, 1);
   assert.deepEqual(loadEvents(f.state), events);
+});
+
+test("settled inventory readback binds the result to the exact root and rejects changed evidence", async (t) => {
+  const f = fixture(t, { modelCalls: 0 });
+  f.plan.allowed_local_models = [];
+  f.plan.steps = f.plan.steps.filter(({ role }) => role !== "PAT");
+  f.card = buildMissionLeaseCard(f.plan);
+  grant(f);
+  const done = await runMissionLease(f.state, f.card.lease_id, {
+    fetchImpl: () => assert.fail("metadata inventory cannot invoke a model"),
+  });
+  assert.equal(done.ok, true, JSON.stringify(done));
+  const before = loadEvents(f.state);
+  const options = { inventoryStepId: "inventory", readbackStepId: "verify", root: f.workspace };
+  const read = (overrides) => readVerifiedMissionLeaseInventory(f.state, f.plan.mission_id, { ...options, ...overrides });
+  const measured = read();
+  assert.equal(measured.ok, true, JSON.stringify(measured));
+  assert.equal(measured.result.counts.files, 1);
+  assert.match(measured.receiptHash, /^sha256:[0-9a-f]{64}$/);
+  assert.deepEqual(read({ root: f.base }).blocked_by, ["receipt_or_result_binding_mismatch"]);
+  const attempt = readMissionLease(f.state, f.card.lease_id).record.permits.inventory.permit_id;
+  assert.match(attempt, /^sha256:[0-9a-f]{64}$/);
+  writeFileSync(join(f.state, "artifacts", `mission-result-${attempt}.json`), "{}");
+  assert.deepEqual(read().blocked_by, ["receipt_or_result_binding_mismatch"]);
+  assert.deepEqual(loadEvents(f.state), before);
 });
 
 test("scope and clock checks hold before effect or permit debit", async (t) => {

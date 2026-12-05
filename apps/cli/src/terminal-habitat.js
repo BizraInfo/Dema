@@ -1,9 +1,8 @@
 import { realpath, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { buildMissionLeasePreview } from "../../../packages/genesis/src/urp0-kernel.js";
-import { sha256CanonicalJsonV1 as hash } from "../../../packages/canon/src/sha256-canonical-json-v1.js";
-import { readStableFileObject, reconstruct, readSatEvidencePacket } from "../../../scripts/genesis/urp0-store.mjs";
-import { grantMissionLease, missionConsentCard, runMissionLease, readMissionLeaseOutcome } from "../../../scripts/genesis/urp0-runtime.mjs";
+import { reconstruct } from "../../../scripts/genesis/urp0-store.mjs";
+import { grantMissionLease, missionConsentCard, runMissionLease, readVerifiedMissionLeaseInventory } from "../../../scripts/genesis/urp0-runtime.mjs";
 import { persistMissionLeasePreview } from "./commands/mission.js";
 import { readCliRepositoryBinding } from "./repository-binding.js";
 
@@ -33,25 +32,10 @@ export async function openHabitat(configPath) {
       const matching = Object.values(replay.state?.mission_leases ?? {}).filter(lease => lease.body.mission_id === MISSION);
       if (matching.length === 0) return { ok: true, status: "EMPTY" };
       if (matching.length !== 1) return failure("mission_lease_unknown_or_ambiguous");
-      const outcome = readMissionLeaseOutcome(state, MISSION);
-      if (!outcome.ok) return failure(outcome.blocked_by[0] ?? "mission_outcome_unverifiable");
-      if (outcome.outcome !== "COMPLETION_VERIFIED") return failure(outcome.outcome);
-      const permit = outcome.permit_receipts.find(item => item.step_id === "inventory");
-      const verified = outcome.permit_receipts.some(item => item.step_id === "readback" && item.role === "SAT");
-      if (!permit || !verified || !/^sha256:[0-9a-f]{64}$/.test(permit.permit_id)) return failure("receipt_binding_missing");
-      const packet = readSatEvidencePacket(state, { mission_id: MISSION, attempt_id: permit.permit_id });
-      const result = packet.packet?.evidence?.result;
-      const readArtifact = type => JSON.parse(readStableFileObject(join(state, "artifacts",
-        `${type}-${permit.permit_id}.json`)).bytes.toString("utf8"));
-      const receipt = readArtifact("mission-receipt");
-      const stored = readArtifact("mission-result");
-      if (!packet.ok || packet.packet?.judgment?.admissible !== true ||
-        result?.canonical_root !== folder || result?.permitted_operation !== "METADATA_INVENTORY_READ_ONLY" ||
-        hash(result) !== hash(stored) || receipt.result_hash !== hash(result) ||
-        hash(receipt) !== outcome.receipt_hash || outcome.receipt_hash !== permit.receipt_hash) {
-        return failure("receipt_or_result_binding_mismatch");
-      }
-      return { ok: true, status: "RECOVERED", result, receiptHash: outcome.receipt_hash };
+      const inventory = readVerifiedMissionLeaseInventory(state, MISSION, {
+        inventoryStepId: "inventory", readbackStepId: "readback", root: folder,
+      });
+      return inventory.ok ? { ...inventory, status: "RECOVERED" } : failure(inventory.blocked_by[0]);
     } catch { return failure("receipt_or_journal_unreadable"); }
   }
 

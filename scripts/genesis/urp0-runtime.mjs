@@ -1429,6 +1429,29 @@ export function readMissionLeaseOutcome(stateRootDir, missionId) {
   };
 }
 
+export function readVerifiedMissionLeaseInventory(stateRootDir, missionId, { inventoryStepId, readbackStepId, root }) {
+  const outcome = readMissionLeaseOutcome(stateRootDir, missionId);
+  if (!outcome.ok) return outcome;
+  if (outcome.outcome !== "COMPLETION_VERIFIED") return { ok: false, blocked_by: [outcome.outcome] };
+  const permit = outcome.permit_receipts.find(item => item.step_id === inventoryStepId && item.role === "DEMA");
+  const verified = outcome.permit_receipts.some(item => item.step_id === readbackStepId && item.role === "SAT");
+  if (!permit || !verified || !/^sha256:[0-9a-f]{64}$/.test(permit.permit_id)) {
+    return { ok: false, blocked_by: ["receipt_binding_missing"] };
+  }
+  const packet = readSatEvidencePacket(stateRootDir, { mission_id: missionId, attempt_id: permit.permit_id });
+  const result = packet.packet?.evidence?.result;
+  const read = prefix => readArtifact(stateRootDir, attemptArtifactName(prefix, permit.permit_id));
+  const receipt = read("mission-receipt");
+  const stored = read("mission-result");
+  if (!packet.ok || packet.packet?.judgment?.admissible !== true ||
+      result?.canonical_root !== root || result?.permitted_operation !== "METADATA_INVENTORY_READ_ONLY" ||
+      hashOf(result) !== hashOf(stored) || receipt?.result_hash !== hashOf(result) ||
+      hashOf(receipt) !== outcome.receipt_hash || outcome.receipt_hash !== permit.receipt_hash) {
+    return { ok: false, blocked_by: ["receipt_or_result_binding_mismatch"] };
+  }
+  return { ok: true, result, receiptHash: outcome.receipt_hash };
+}
+
 function missionAuthorizationFor(stateRootDir, leaseId, binding, step, exactConsent) {
   return {
     validate: async ({ provider, model, endpoint, prompt }) => {
