@@ -202,6 +202,7 @@ export async function runCompanionStudio(libraryPath) {
       gold("AUTHORIZE ONE INVENTORY"), ink(clean(state.target)),
       quiet("Metadata only. The isolated journal will retain the receipt."),
       quiet(`Up to ${prepared.limits.max_entries} entries · ${prepared.limits.wall_clock_seconds}s · no model calls`),
+      quiet(`Depth ${prepared.limits.max_depth} · journal limit ${count(prepared.limits.storage_write_bytes)} bytes`),
       quiet(`Expires ${prepared.preview.body.expires_at.slice(11, 19)} UTC`), "",
       ink(prepared.preview.required_phrase),
     ], width - 4, "49;45;34"));
@@ -230,7 +231,9 @@ export async function runCompanionStudio(libraryPath) {
     ...(answer() && state.continuity.mission?.next_safe_action === "REVIEW_SAVED_ANSWER"
       ? ["", quiet("NEXT FROM THIS CHECKPOINT"), ink("Review the saved answer")] : []),
     "", rule(width, "In this session"), "",
-    ink(state.census ? `${count(state.census.totals.files)} files counted` : "No folder counted yet"),
+    ink(governed?.status === "RECOVERED" ? `${count(governed.result.counts.files)} files in verified inventory` :
+      state.census ? `${count(state.census.totals.files)} files counted` :
+        governed?.ok === false ? "Inventory needs reconciliation" : "No folder counted yet"),
     quiet("Conversation stays in this session."),
   ], width));
 
@@ -289,6 +292,9 @@ export async function runCompanionStudio(libraryPath) {
     if (reason === "inventory_already_recorded") return "The inventory is already recorded. Open Library to see it.";
     if (reason === "OUTCOME_UNCERTAIN" || reason === "INCOMPLETE") {
       return "The journal needs reconciliation. Reopen Library to inspect the recorded state. A count will not be retried.";
+    }
+    if (/receipt|result|journal_unverifiable/.test(reason)) {
+      return "The stored inventory evidence could not be verified. Review the original mission artifacts before relying on it.";
     }
     if (/expired|stale/.test(reason)) return "Approval is stale. Review the current scope before making a fresh request.";
     return "The runtime could not verify this step. Check Library before trying again.";
