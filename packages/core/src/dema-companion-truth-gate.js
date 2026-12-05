@@ -37,8 +37,11 @@ export function routeInput(line) {
 }
 
 // HUMAN-0 from the bridge's live realm document (GET /api/realm), never from a boot banner.
-export function human0FromRealm(realm, source) {
-  if (!realm || typeof realm !== "object") return { admitted: null, state: "unknown", source };
+// An empty replay (0 events) or an unmounted /data means the state store was not visible: UNKNOWN,
+// never "not admitted" (on 2026-12-05 several units started before /data was mounted).
+export function human0FromRealm(realm, source, { dataMounted = true } = {}) {
+  if (!realm || typeof realm !== "object" || dataMounted === false) return { admitted: null, state: "unknown", source };
+  if (!(Number(realm.urp?.events_applied) > 0)) return { admitted: null, state: "unknown", source };
   const h = realm.human;
   if (h && h.human_id === "HUMAN-0") return { admitted: true, state: "admitted", seq: h.admitted_at_seq ?? null, receipt: h.consent_receipt_hash ?? null, source };
   return { admitted: false, state: "unknown", source };

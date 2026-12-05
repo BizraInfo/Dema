@@ -109,8 +109,15 @@ export async function readHuman0() {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 1500);
     const r = await globalThis.fetch(`${PATHS.genesisBase}/api/realm`, { signal: ctl.signal, redirect: "error" });
     clearTimeout(t);
-    return human0FromRealm(r.ok ? await r.json() : null, source);
+    return human0FromRealm(r.ok ? await r.json() : null, source, { dataMounted: dataMounted() });
   } catch { return human0FromRealm(null, source); }
+}
+
+// /data holds the Genesis journal; if it is not a mount point yet, its state is unknown.
+export function dataMounted() {
+  const mounts = quiet(() => readFileSync("/proc/self/mounts", "utf8"));
+  if (mounts == null) return null;
+  return mounts.split("\n").some(l => l.split(" ")[1] === "/data");
 }
 
 // Companion actions are logged as kind "action" in the journal. The companion has no action path,

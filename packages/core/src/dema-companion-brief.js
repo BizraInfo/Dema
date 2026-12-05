@@ -103,7 +103,7 @@ export function buildCompanionBrief(obs = {}, { now = Date.now(), name = "Mumo" 
   } else if (obs.human0?.admitted === true) {
     fact("human0", `The Genesis bridge's live realm shows you admitted as HUMAN-0 (journal seq ${obs.human0.seq ?? "?"}, recorded before this session — nothing new was admitted today).`, "V", obs.human0.source);
   } else if (obs.human0 && obs.human0.admitted === null) {
-    unknowns.push({ what: "HUMAN-0 admission", how: "The Genesis bridge realm (127.0.0.1:4301/api/realm) did not answer; check `systemctl --user status bizra-urp-genesis-dema-bridge`." });
+    unknowns.push({ what: "HUMAN-0 admission", how: "The Genesis bridge realm did not show its journal (bridge down, /data not mounted, or 0 events). Check `findmnt /data` and `systemctl --user status bizra-urp-genesis-dema-bridge`." });
   }
 
   // Gateway redirect fail-closed fix.
