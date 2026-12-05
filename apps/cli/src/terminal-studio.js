@@ -63,12 +63,18 @@ export function decomposeInformationIntent(question) {
     });
 }
 
+function availableSavedAnswer(context) {
+  const saved = context?.saved_answer;
+  return saved?.ok && (context.continuity?.status === "VERIFIED" || saved.historical_repository === true)
+    ? saved : null;
+}
+
 export function answerFromVerifiedSavedContext(question, context, options = {}) {
   const objectives = decomposeInformationIntent(question);
   const unresolvedObjectives = () => objectives.map(objective => ({
     ...objective, status: "UNRESOLVED", evidence: null,
   }));
-  const saved = context?.continuity?.status === "VERIFIED" ? context.saved_answer : null;
+  const saved = availableSavedAnswer(context);
   const refuse = (reason, text = "I don’t have enough relevant, verified saved evidence to answer that. No action was taken.") =>
     ({ ok: false, reason, text, freshness: "UNKNOWN", model_invoked: false, action_executed: false,
       objectives: unresolvedObjectives(), coverage: { total: objectives.length, supported: 0, unresolved: objectives.length } });
@@ -227,8 +233,7 @@ export async function runCompanionStudio(libraryPath) {
     if (paste || Buffer.byteLength(input.getValue()) < MAX_INPUT || /^[\x00-\x1f\x7f]/.test(data)) edit(data);
   };
 
-  const answer = () => state.continuity?.continuity.status === "VERIFIED" &&
-    state.continuity.saved_answer?.ok ? state.continuity.saved_answer : null;
+  const answer = () => availableSavedAnswer(state.continuity);
   const season = () => state.continuity?.continuity.status === "VERIFIED" ? state.continuity.season.id : "";
   const turn = (who, text) => {
     state.turns = [...state.turns, { who, text }].slice(-12);
@@ -270,7 +275,8 @@ export async function runCompanionStudio(libraryPath) {
     ];
     return [
       ...card([jade(full ? "SAVED ANSWER" : "CONTINUE FROM YOUR LAST ANSWER"), "",
-        ink(clean(question)), "", jade("✓ Receipt verified") + quiet(`   ·   ${sources}`)], width - 4),
+        ink(clean(question)), "", jade("✓ Receipt verified") + quiet(`   ·   ${sources}`),
+        ...(saved.historical_repository ? [quiet("Previous release · view only")] : [])], width - 4),
       ...(full ? ["", ...paragraphs.flatMap(line => [ink(clean(line)), ""])] : []),
     ];
   }

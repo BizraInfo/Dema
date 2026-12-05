@@ -146,6 +146,23 @@ test("a selected Season reopens only its own verified Ask answer", async (t) => 
   assert.deepEqual(open().saved_answer.source_hashes, receipt.source_hashes);
   assert.equal(open().last_verified_receipt.state, "UNKNOWN");
   assert.match(cliResult(home, "return").replace(/\s+/g, " "), /prove daily value for one human/);
+  const legacy = await saveSeasonState({ demaHome: home, verifiedAskHash: receipt.content_hash, state: {
+    season_id: "legacy", mission_id: "legacy-mission", mission_phase: "IMPLEMENTATION", next_safe_action: "INSPECT",
+    saved_at: "2026-12-01T12:00:00Z", repository_commit: git("HEAD^"), repository_tree: git("HEAD^^{tree}"),
+    completed_steps: [], must_not_repeat: [], pending_consent: [{ phrase: "GO: retired fixture approval", scope: "local" }],
+  } });
+  assert.equal(legacy.ok, true, JSON.stringify(legacy));
+  select("legacy");
+  const old = open();
+  assert.equal(old.saved_answer.answer, receipt.answer);
+  assert.equal(old.saved_answer.historical_repository, true);
+  assert.deepEqual(old.saved_answer.source_hashes, receipt.source_hashes);
+  assert.equal(old.continuity.status, "BLOCKED");
+  assert.equal(old.mission.next_safe_action, null);
+  assert.equal(old.boundary.consent_granted, false);
+  assert.equal(old.boundary.writes, false);
+  assert.doesNotMatch(JSON.stringify(old), /retired fixture approval/);
+  assert.match(cliResult(home, "return"), /Historical research answer/);
   select("beta");
   assert.equal(open().saved_answer, undefined);
   select("alpha");
@@ -154,4 +171,8 @@ test("a selected Season reopens only its own verified Ask answer", async (t) => 
   await writeFile(join(home, "profile.json"), JSON.stringify({ memory_consent: "local" }));
   await writeFile(receiptPath, "{}");
   assert.equal(open().saved_answer.answer, undefined);
+  select("legacy");
+  const tampered = open();
+  assert.equal(tampered.saved_answer.ok, false);
+  assert.equal(tampered.saved_answer.historical_repository, undefined);
 });

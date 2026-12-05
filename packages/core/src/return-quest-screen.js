@@ -302,7 +302,7 @@ export function renderReturnQuestScreen(model, opts = {}) {
   push("");
 
   if (model?.saved_answer) {
-    push("Saved research answer");
+    push(model.saved_answer.historical_repository ? "Historical research answer · previous release" : "Saved research answer");
     if (model.saved_answer.ok) {
       out.push(renderResearchAnswer(model.saved_answer.answer, width));
       push("Source hashes recorded at save time");

@@ -202,6 +202,7 @@ export async function cmd_return(ctx) {
   let loaded = observation ?? (seasonId
     ? await lazyLoadHead({ demaHome, seasonId })
     : { ok: false, outcome: "EMPTY" });
+  let historicalAskHash;
   if (loaded.ok && loaded.state) {
     const executing = await readCliRepositoryBinding();
     const { verifyRepositoryBinding } = await import("../../../../packages/core/src/node0-minimum-season-save-resume.js");
@@ -209,7 +210,10 @@ export async function cmd_return(ctx) {
       repositoryCommit: executing.commit,
       repositoryTree: executing.tree,
     }) : executing;
-    if (!binding.ok) loaded = { ok: false, reason: binding.reason };
+    if (!binding.ok) {
+      if (binding.reason === "repository_commit_mismatch") historicalAskHash = loaded.state.saved_ask_hash;
+      loaded = { ok: false, reason: binding.reason };
+    }
   }
   const receipt = await receiptFromStore({ demaHome, state: loaded.state });
   const { continuation: observed } = continuationFromStore({ loaded, seasonId, receipt });
@@ -220,9 +224,11 @@ export async function cmd_return(ctx) {
   } : observed;
 
   let savedAnswer;
-  if (loaded.ok && loaded.state?.saved_ask_hash) {
+  const askHash = loaded.ok ? loaded.state?.saved_ask_hash : historicalAskHash;
+  if (askHash) {
     const { readSeasonAnswer } = await import("./ask-season.js");
-    savedAnswer = await readSeasonAnswer(demaHome, loaded.state.saved_ask_hash);
+    savedAnswer = await readSeasonAnswer(demaHome, askHash);
+    if (historicalAskHash && savedAnswer.ok) savedAnswer = { ...savedAnswer, historical_repository: true };
   }
   const model = buildReturnQuestScreen({
     savedAnswer,
