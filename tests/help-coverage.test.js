@@ -18,6 +18,10 @@ const CLI_SRC = readFileSync(
   join(__dirname, "..", "apps", "cli", "src", "index.js"),
   "utf8",
 );
+const HELP_SRC = readFileSync(
+  join(__dirname, "..", "apps", "cli", "src", "help-text.js"),
+  "utf8",
+);
 
 function extractHelpCommands(source) {
   // Extract HELP constant content between backticks
@@ -54,7 +58,7 @@ function extractDispatchCases(source) {
   return [...new Set(cases)].sort();
 }
 
-const helpCommands = extractHelpCommands(CLI_SRC);
+const helpCommands = extractHelpCommands(HELP_SRC);
 const dispatchCases = extractDispatchCases(CLI_SRC);
 // A HELP command is dispatchable if it has a `case` in the switch OR a handler
 // in the exported COMMAND_TABLE (Track 2 dispatcher refactor migrates cases into
@@ -153,7 +157,7 @@ test("All 8 spine surfaces are listed in HELP", () => {
 
 test("Spine surfaces section header present in HELP", () => {
   assert.ok(
-    CLI_SRC.includes("Spine preview surfaces"),
+    HELP_SRC.includes("Spine preview surfaces"),
     "HELP must include a 'Spine preview surfaces' section header",
   );
 });

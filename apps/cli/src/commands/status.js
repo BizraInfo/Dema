@@ -1,25 +1,11 @@
-import { createNode0Adapter } from "../../../../packages/node-adapter/src/node0-adapter.js";
-import {
-  formatStatus,
-  shouldUseColor,
-} from "../../../../packages/core/src/status.js";
-import {
-  buildSystemSnapshot,
-  formatSystemSnapshot,
-} from "../../../../packages/core/src/system-snapshot.js";
-import { wantsJson } from "../../../../packages/core/src/output-mode.js";
-import { statusWithLocalIdentity } from "../lib/status-identity.js";
-import { loadBirthLoopFace } from "../lib/birth-loop-profile.js";
-import { defaultDemaHome } from "../../../../packages/core/src/operator-profile.js";
-import {
-  assessFaceCorrespondence,
-} from "../../../../packages/core/src/face-correspondence.js";
-
-const adapter = createNode0Adapter();
-
 export async function cmd_status(ctx) {
   const { argv } = ctx;
   if (argv.includes("--full")) {
+    const [{ buildSystemSnapshot, formatSystemSnapshot }, { wantsJson }] =
+      await Promise.all([
+        import("../../../../packages/core/src/system-snapshot.js"),
+        import("../../../../packages/core/src/output-mode.js"),
+      ]);
     const snapshot = buildSystemSnapshot();
     if (wantsJson(argv)) {
       console.log(JSON.stringify(snapshot, null, 2));
@@ -28,6 +14,20 @@ export async function cmd_status(ctx) {
     }
     process.exit(process.exitCode ?? 0);
   }
+  const [
+    { createNode0Adapter },
+    { formatStatus, shouldUseColor },
+    { statusWithLocalIdentity },
+    { loadBirthLoopFace },
+    { defaultDemaHome },
+  ] = await Promise.all([
+    import("../../../../packages/node-adapter/src/node0-adapter.js"),
+    import("../../../../packages/core/src/status.js"),
+    import("../lib/status-identity.js"),
+    import("../lib/birth-loop-profile.js"),
+    import("../../../../packages/core/src/operator-profile.js"),
+  ]);
+  const adapter = createNode0Adapter();
   const status = await statusWithLocalIdentity(adapter);
   const { node_state } = await loadBirthLoopFace(defaultDemaHome());
   const color = argv.includes("--no-color") ? false : shouldUseColor();
@@ -36,6 +36,20 @@ export async function cmd_status(ctx) {
 }
 
 export async function cmd_status_json(ctx) {
+  const [
+    { createNode0Adapter },
+    { statusWithLocalIdentity },
+    { loadBirthLoopFace },
+    { defaultDemaHome },
+    { assessFaceCorrespondence },
+  ] = await Promise.all([
+    import("../../../../packages/node-adapter/src/node0-adapter.js"),
+    import("../lib/status-identity.js"),
+    import("../lib/birth-loop-profile.js"),
+    import("../../../../packages/core/src/operator-profile.js"),
+    import("../../../../packages/core/src/face-correspondence.js"),
+  ]);
+  const adapter = createNode0Adapter();
   const status = await statusWithLocalIdentity(adapter);
   const { node_state } = await loadBirthLoopFace(defaultDemaHome());
   const face_correspondence = assessFaceCorrespondence({
