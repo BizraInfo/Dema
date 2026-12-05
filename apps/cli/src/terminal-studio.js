@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { runJob } from "./terminal-workspace.js";
 import { OPEN_REQUIREMENT, PREREQUISITE, rankExtractivePassages, sanitizeAskCorpus } from "../../../packages/core/src/dema-ask-h3h4.js";
 
-const VIEWS = ["Conversation", "Library", "Workshop", "Readiness", "Journey"];
+const VIEWS = ["Conversation", "Library", "Workshop", "Observatory", "Journey", "Council", "Evidence"];
 const COL = { ink: "F3EEE2", quiet: "AAB8BF", line: "718992", jade: "87E6BE", gold: "F1CA81", rose: "FFB4A8" };
 const clean = value => String(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
 const count = n => new Intl.NumberFormat("en").format(n);
@@ -18,7 +18,8 @@ export function companionIntent(line, awaitingFolder = false) {
   if (path) return { type: "preview", path };
   if (/^(?:count|count (?:a |the )?folder|count my files|explore)$/.test(verb)) return { type: "folder" };
   if (/^(?:workshop|return|(?:show |open )?(?:my |the )?saved answer)$/.test(verb)) return { type: "workshop" };
-  if (/^(?:doctor|readiness|check (?:readiness|my node))$/.test(verb)) return { type: "doctor" };
+  if (/^(?:doctor|readiness|observatory|check (?:readiness|my node))$/.test(verb)) return { type: "doctor" };
+  if (verb === "council" || verb === "evidence") return { type: verb };
   if (/^(?:library|(?:show )?(?:my |the )?last count)$/.test(verb)) return { type: "library" };
   if (/^(?:home|conversation)$/.test(verb)) return { type: "home" };
   if (/^(?:my )?journey$/.test(verb)) return { type: "journey" };
@@ -253,7 +254,7 @@ export async function runCompanionStudio(libraryPath) {
     return [surface("28;44;48", pad(fit(top, width), width)), "", fit("  " + navigation, width), color("line", "─".repeat(width))];
   });
 
-  function savedCard(width, full = false) {
+  function savedCard(width, full = false, evidenceOnly = false) {
     const saved = answer();
     if (!saved) {
       const reason = state.continuity?.hold?.why;
@@ -262,7 +263,7 @@ export async function runCompanionStudio(libraryPath) {
         season_selection_invalid: "The Season selection could not be read. Use the existing Season selection command.",
         ask_receipt_verification_failed: "The saved answer could not be verified. Check its original Ask receipt.",
       };
-      return [rule(width, "Workshop"), "", quiet(state.phase === "opening" ?
+      return [rule(width, evidenceOnly ? "Source evidence" : "Workshop"), "", quiet(state.phase === "opening" ?
         "Checking for a saved answer…" : messages[reason] || "No verified answer is available in this workspace.")];
     }
     const { question, body } = answerParts(saved);
@@ -271,7 +272,7 @@ export async function runCompanionStudio(libraryPath) {
       ? body.map(line => line.startsWith("From " + saved.source_refs[0] + ": ") ?
         line.slice(("From " + saved.source_refs[0] + ": ").length) : line)
       : body;
-    if (full && state.detail) return [
+    if (evidenceOnly || (full && state.detail)) return [
       rule(width - 4, "Source evidence", gold), "", ink(clean(question)), "",
       ...saved.source_refs.flatMap((name, i) => [jade(clean(name)), quiet(clean(saved.source_hashes[i]))]),
       "", quiet("ANSWER RECEIPT"), quiet(clean(saved.content_hash)),
@@ -334,8 +335,17 @@ export async function runCompanionStudio(libraryPath) {
           ink(`${count(governed.result.counts.files)} ${governed.result.counts.files === 1 ? "file" : "files"} in the approved folder. Open Library for the receipt.`)] : []),
         "", ...(saved ? [gold("Ctrl+R") + ink("  Review the saved answer")] :
           state.phase === "opening" ? [] : [ink("Ask “check readiness” to see what’s available.")])];
+    } else if (state.view === 5) {
+      lines = ["", rule(Math.max(4, width - 4), "Council"), "",
+        ink("Model analysis requires separate approval."), "",
+        ...(governed?.status === "RECOVERED"
+          ? [jade("Inventory verified on this node"), ink("Open Evidence for its receipt.")]
+          : [ink("There is no verified inventory outcome in this workspace.")])];
+    } else if (state.view === 6) {
+      lines = ["", ...savedCard(width, true, true),
+        ...(governed?.status === "RECOVERED" ? ["", quiet("INVENTORY RECEIPT"), quiet(governed.receiptHash)] : [])];
     } else {
-      lines = ["", rule(Math.max(4, width - 4), "Readiness"), "", ...(state.doctor ? [
+      lines = ["", rule(Math.max(4, width - 4), "Observatory"), "", ...(state.doctor ? [
         ink(clean(state.doctor.verdict)), "",
         ...state.doctor.predicates.flatMap(p => [
           (p.status === "ok" ? jade("✓ ") : gold("· ")) + ink(clean(p.label)) + quiet(`  ${clean(p.status)}`),
@@ -532,6 +542,8 @@ export async function runCompanionStudio(libraryPath) {
       turn("Dema", answerFromVerifiedSavedContext(target, state.continuity, { previousQuestion }).text);
     } else if (type === "library") changeView(1);
     else if (type === "journey") changeView(4);
+    else if (type === "council") changeView(5);
+    else if (type === "evidence") changeView(6);
     else if (type === "home") changeView(0);
     else if (type === "workshop" || type === "doctor") start(type);
     else if (type === "help") showActions();
@@ -570,7 +582,9 @@ export async function runCompanionStudio(libraryPath) {
       { value: "journey", label: "Resume my work", description: "Journey" },
       { value: "folder", label: "Count a folder", description: "Metadata only" },
       { value: "library", label: "Open last count", description: "Library" },
-      { value: "doctor", label: "Check readiness", description: "Readiness" },
+      { value: "doctor", label: "Check readiness", description: "Observatory" },
+      { value: "council", label: "Open Council", description: "Analysis and verification" },
+      { value: "evidence", label: "View evidence", description: "Sources and receipts" },
       { value: "home", label: "Back to conversation" },
     ];
     const oldFocus = state.focus;
