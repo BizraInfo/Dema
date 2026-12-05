@@ -508,6 +508,13 @@ async function dispatch(argv, { interactive = false } = {}) {
       !process.env.DEMA_NO_TUI &&
       process.env.NODE_ENV !== "test"
     ) {
+      // DEMA-COMPANION-RETURN-1A: bare `dema` in a terminal opens the companion
+      // return experience (greeting, memory, plain status, one next step, local
+      // grounded conversation). DEMA_CLASSIC=1 keeps the previous workspace.
+      if (!process.env.DEMA_CLASSIC && !process.env.DEMA_PREVIEW_PI_TUI) {
+        const { runCompanion } = await import("./terminal-companion.js");
+        return runCompanion(argv.slice(1));
+      }
       if (process.env.TERM !== "dumb" && !process.stdin.readableEncoding &&
           typeof process.stdin.setRawMode === "function") {
         if (process.env.DEMA_PREVIEW_PI_TUI) {

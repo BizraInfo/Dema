@@ -1,0 +1,203 @@
+// DEMA-COMPANION-RETURN-1A — the `dema` return experience.
+// Opens like returning to your own character: greeting, memory, plain status,
+// ONE next step. Then you just talk; answers come from the local model, grounded
+// in Node0's own facts, honest about what is unknown. Optional local voice.
+import { createInterface } from "node:readline";
+import { spawn } from "node:child_process";
+import {
+  buildCompanionBrief, companionSystemPrompt, deterministicAnswer, MISSION_LEASE_DRAFT, formatGst,
+} from "../../../packages/core/src/dema-companion-brief.js";
+import {
+  gatherCompanionObservations, streamLocalAnswer, recordAsked, voiceAvailable, VOICE_PYTHON, VOICE_SERVER,
+} from "./companion-gather.js";
+
+const NO_COLOR = Boolean(process.env.NO_COLOR) || process.env.TERM === "dumb";
+const hex = h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)).join(";");
+const C = { ink: "F3EEE2", quiet: "8FA3AB", line: "4E626A", jade: "87E6BE", gold: "F1CA81", rose: "FFB4A8", sky: "9CC9FF" };
+const paint = (h, s, bold = false) => NO_COLOR ? String(s) : `\x1b[${bold ? "1;" : ""}38;2;${hex(h)}m${s}\x1b[0m`;
+const dim = s => paint(C.quiet, s);
+const visible = s => String(s).replace(/\x1b\[[0-9;]*m/g, "");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+export function wrap(text, width, indent = "") {
+  const out = [];
+  for (const para of String(text).split("\n")) {
+    let line = "";
+    for (const word of para.split(/\s+/)) {
+      if (!word) continue;
+      if (visible(line).length + word.length + 1 > width - indent.length && line) { out.push(indent + line); line = word; }
+      else line = line ? `${line} ${word}` : word;
+    }
+    out.push(indent + line);
+  }
+  return out.join("\n");
+}
+
+function box(title, lines, width, color) {
+  const inner = Math.min(width - 4, Math.max(visible(title).length + 4, ...lines.map(l => visible(l).length + 2)));
+  lines = lines.map(l => visible(l).length + 2 > inner ? visible(l).slice(0, inner - 3) + "…" : l);
+  const top = paint(color, "╭─ ") + paint(color, title, true) + paint(color, " " + "─".repeat(Math.max(0, inner - visible(title).length - 3)) + "╮");
+  const body = lines.map(l => paint(color, "│ ") + l + " ".repeat(Math.max(0, inner - visible(l).length - 1)) + paint(color, "│"));
+  return ["  " + top, ...body.map(b => "  " + b), "  " + paint(color, "╰" + "─".repeat(inner) + "╯")].join("\n");
+}
+
+export function renderHome(brief, obs, { width = 88 } = {}) {
+  const w = Math.max(60, Math.min(width, 110));
+  const out = [];
+  const preview = obs?.build && obs?.launcher?.installedShort !== obs.build.short ? `preview ${obs.build.short}` : "installed";
+  const left = `${paint(C.jade, "◉", true)} ${paint(C.ink, "DEMA", true)}  ${dim("·  Node0  ·  " + formatGst(Date.parse(brief.generated_at)))}`;
+  out.push("", "  " + left + " ".repeat(Math.max(2, w - visible(left).length - preview.length - 4)) + dim(preview), "");
+  out.push("  " + paint(C.ink, brief.greeting, true));
+  out.push("  " + paint(C.jade, brief.persona));
+  if (brief.continuity) out.push(wrap(dim(brief.continuity.line + ` · ${brief.continuity.gap} ago`), w, "  "));
+  out.push("", "  " + paint(C.line, "── ") + paint(C.ink, "Where things stand", true) + " " + paint(C.line, "─".repeat(Math.max(4, w - 26))));
+  const toneColor = { ok: C.jade, watch: C.gold, alert: C.rose };
+  brief.situation.forEach((s, i) => out.push(wrap(s, w - 2, "    ").replace(/^ {4}/, "  " + paint(toneColor[brief.situation_tones?.[i]] ?? C.jade, "● "))));
+  for (const u of brief.unknowns) out.push(wrap(`${u.what}: I don't know yet. ${u.how}`, w - 2, "    ").replace(/^ {4}/, "  " + paint(C.gold, "◌ ")));
+  out.push("");
+  const n = brief.next_step;
+  const nb = [paint(C.ink, n.title, true), ...wrap(n.why, w - 10).split("\n").map(dim)];
+  if (n.go) nb.push(`${dim("Unlock:")} ${paint(C.gold, n.go, true)}${n.needs ? dim("  (" + n.needs + ")") : ""}`);
+  out.push(box("Your one next step", nb, w, C.gold));
+  if (brief.more_decisions.length) out.push("  " + dim(`+ ${brief.more_decisions.length} more decision${brief.more_decisions.length > 1 ? "s" : ""} waiting · type `) + paint(C.ink, "decisions"));
+  out.push("", "  " + dim("Just talk to me — English or عربي.  ") + paint(C.sky, "/why") + dim(" evidence · ") + paint(C.sky, "/voice") + dim(" · ") + paint(C.sky, "/listen") + dim(" · ") + paint(C.sky, "/lease") + dim(" · ") + paint(C.sky, "/quit"));
+  return out.join("\n");
+}
+
+export function renderWhy(brief) {
+  const tagColor = { V: C.jade, D: C.sky, U: C.gold };
+  const lines = ["", "  " + paint(C.ink, "Evidence behind this screen", true) + dim("  (V verified live · D from a receipt/record · U unknown)")];
+  brief.facts.forEach((f, i) => lines.push(`  ${paint(tagColor[f.tag] ?? C.ink, f.tag, true)} ${paint(C.ink, `F${i + 1}`)} ${f.text}\n      ${dim(f.source ?? "—")}`));
+  brief.unknowns.forEach(u => lines.push(`  ${paint(C.gold, "U", true)} ${u.what} — ${dim(u.how)}`));
+  return lines.join("\n");
+}
+
+export function renderDecisions(brief) {
+  const all = [brief.next_step, ...brief.more_decisions].filter(d => d?.go);
+  if (!all.length) return "\n  " + paint(C.jade, "Nothing is waiting on you.");
+  return ["", "  " + paint(C.ink, "Waiting on you (only you can unlock these)", true),
+    ...all.map((d, i) => `  ${paint(C.gold, String(i + 1), true)}  ${paint(C.ink, d.title)}\n     ${dim(d.why)}\n     ${dim("Unlock:")} ${paint(C.gold, d.go)}${d.needs ? dim("  · " + d.needs) : ""}`)].join("\n");
+}
+
+export function renderLease(width = 100) {
+  const L = MISSION_LEASE_DRAFT;
+  return box(`Mission lease · ${L.state}`, [
+    `${dim("Mission")}   ${paint(C.ink, L.mission)}`,
+    `${dim("Replaces")}  ${L.replaces}`,
+    paint(C.jade, "Allows"), ...L.allows.map(a => "  • " + a),
+    paint(C.rose, "Never"), ...L.never.map(a => "  • " + a),
+    `${dim("Duration")}  ${L.duration}`,
+    `${dim("Activate")}  ${paint(C.gold, L.activate_with, true)} ${dim("— typed by you, as its own message")}`,
+  ], width, C.sky);
+}
+
+const speakable = s => s.replace(/\[(?:F\d+|D:[\w-]+|C|U)\]/g, "").replace(/[`*_#>]/g, "").replace(/\s+/g, " ").trim();
+
+class Voice {
+  constructor() { this.proc = null; this.queue = []; this.buf = ""; }
+  start() {
+    if (this.proc) return true;
+    if (!voiceAvailable()) return false;
+    this.proc = spawn(VOICE_PYTHON, [VOICE_SERVER], { stdio: ["pipe", "pipe", "ignore"] });
+    this.proc.stdout.on("data", d => {
+      this.buf += d; let nl;
+      while ((nl = this.buf.indexOf("\n")) >= 0) { const line = this.buf.slice(0, nl); this.buf = this.buf.slice(nl + 1); this.queue.shift()?.(JSON.parse(line)); }
+    });
+    this.proc.on("exit", () => { this.proc = null; this.queue.splice(0).forEach(r => r({ ok: false, error: "voice server exited" })); });
+    return true;
+  }
+  call(req) { if (!this.start()) return Promise.resolve({ ok: false, error: "voice not installed" }); return new Promise(r => { this.queue.push(r); this.proc.stdin.write(JSON.stringify(req) + "\n"); }); }
+  stop() { this.proc?.kill(); }
+}
+
+async function answer(question, brief, history, ui, voice, voiceOn) {
+  recordAsked(question);
+  const messages = [{ role: "system", content: companionSystemPrompt(brief) }, ...history.slice(-6), { role: "user", content: question }];
+  const frames = ["◐", "◓", "◑", "◒"]; let f = 0, started = false;
+  const spin = ui.tty ? setInterval(() => { if (!started) ui.write(`\r  ${paint(C.jade, frames[f++ % 4])} ${dim("thinking locally on Gemma4-12B…")}`); }, 90) : null;
+  let col = 0; const width = ui.width - 8;
+  const onToken = tok => {
+    if (!started) { started = true; if (ui.tty) ui.write("\r\x1b[2K"); ui.write("  " + paint(C.jade, "Dema ›", true) + " "); col = 0; }
+    for (const ch of tok) {
+      if (ch === "\n") { ui.write("\n         "); col = 0; continue; }
+      if (col > width && ch === " ") { ui.write("\n         "); col = 0; continue; }
+      ui.write(paint(C.ink, ch)); col++;
+    }
+  };
+  let res;
+  try { res = await streamLocalAnswer(messages, onToken); }
+  catch (e) {
+    res = null;
+    if (spin) clearInterval(spin);
+    if (ui.tty) ui.write("\r\x1b[2K");
+    const text = deterministicAnswer(question, brief);
+    ui.write("  " + paint(C.gold, "Dema ›", true) + " " + wrap(text, ui.width - 10, "         ").trimStart() + "\n");
+    ui.write("  " + dim(`local model unavailable (${String(e.message).slice(0, 60)}) · answered from verified facts only`) + "\n");
+    return { text, fallback: true };
+  }
+  if (spin) clearInterval(spin);
+  ui.write("\n  " + dim(`local · Gemma4-12B · first word ${(res.first_token_ms / 1000).toFixed(2)}s · ${(res.total_ms / 1000).toFixed(1)}s · grounded in ${brief.facts.length} facts · no actions taken`) + "\n");
+  history.push({ role: "user", content: question }, { role: "assistant", content: res.text });
+  if (voiceOn()) {
+    const r = await voice.call({ op: "speak", text: speakable(res.text).slice(0, 700), play: true });
+    ui.write("  " + dim(r.ok ? `🔊 ${r.engine} · ${r.audio_seconds}s audio in ${(r.synth_ms / 1000).toFixed(2)}s` : `voice: ${r.error}`) + "\n");
+  }
+  return res;
+}
+
+async function opening(ui) {
+  if (!ui.tty || process.env.DEMA_REDUCED_MOTION) return;
+  const frames = ["·", "∘", "○", "◎", "◉"];
+  ui.write("\x1b[?25l");
+  for (const fr of frames) { ui.write(`\r  ${paint(C.jade, fr, true)} ${dim("waking up")}`); await sleep(70); }
+  ui.write("\r\x1b[2K\x1b[?25h");
+}
+
+export async function runCompanion(argv = []) {
+  const ui = { tty: Boolean(process.stdout.isTTY), width: process.stdout.columns || 88, write: s => process.stdout.write(s) };
+  const onceIdx = argv.indexOf("--once");
+  await opening(ui);
+  const obs = await gatherCompanionObservations();
+  const brief = buildCompanionBrief(obs, { now: Date.now() });
+  if (argv.includes("--json")) { ui.write(JSON.stringify(brief, null, 2) + "\n"); return; }
+  if (argv.includes("--why")) { ui.write(renderWhy(brief) + "\n"); return; }
+  if (argv.includes("--lease")) { ui.write(renderLease(ui.width) + "\n"); return; }
+  ui.write(renderHome(brief, obs, { width: ui.width }) + "\n\n");
+  const voice = new Voice(); let voiceOn = argv.includes("--voice");
+  const history = [];
+  if (onceIdx >= 0) {
+    const q = argv.slice(onceIdx + 1).join(" ");
+    ui.write("  " + paint(C.sky, "Mumo ›", true) + " " + q + "\n");
+    await answer(q, brief, history, ui, voice, () => voiceOn);
+    voice.stop(); return;
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: "  " + paint(C.sky, "›") + " " });
+  rl.prompt();
+  for await (const raw of rl) {
+    const line = raw.trim();
+    if (!line) { rl.prompt(); continue; }
+    if (/^\/?(quit|exit|bye)$/i.test(line)) break;
+    if (/^\/why$/i.test(line)) ui.write(renderWhy(brief) + "\n");
+    else if (/^\/?decisions$/i.test(line)) ui.write(renderDecisions(brief) + "\n");
+    else if (/^\/lease$/i.test(line)) ui.write(renderLease(ui.width) + "\n");
+    else if (/^\/home$/i.test(line)) ui.write(renderHome(brief, obs, { width: ui.width }) + "\n");
+    else if (/^\/voice(\s+(on|off))?$/i.test(line)) {
+      voiceOn = /off$/i.test(line) ? false : (/on$/i.test(line) ? true : !voiceOn);
+      if (voiceOn && !voice.start()) { voiceOn = false; ui.write("  " + paint(C.gold, "Voice isn't installed on this machine yet.") + "\n"); }
+      else ui.write("  " + dim(`voice ${voiceOn ? "on — I'll speak my answers (local Kokoro / Egyptian Arabic TTS)" : "off"}`) + "\n");
+    } else if (/^\/listen(\s+\d+)?$/i.test(line)) {
+      const secs = Number(line.split(/\s+/)[1] ?? 6);
+      ui.write("  " + paint(C.rose, "● listening") + dim(` for ${secs}s — speak now`) + "\n");
+      const r = await voice.call({ op: "listen", seconds: secs });
+      if (!r.ok || !r.text) ui.write("  " + paint(C.gold, `I didn't catch that${r.error ? ` (${r.error})` : ""}.`) + "\n");
+      else {
+        ui.write("  " + paint(C.sky, "Mumo ›", true) + " " + r.text + dim(`  (heard · ${r.lang} · ${(r.stt_ms / 1000).toFixed(2)}s)`) + "\n");
+        await answer(r.text, brief, history, ui, voice, () => voiceOn);
+      }
+    } else if (/^\/help$|^\?$/.test(line)) ui.write(dim("  Just type what you want. /why evidence · decisions · /voice on|off · /listen [secs] · /lease · /home · /quit") + "\n");
+    else await answer(line, brief, history, ui, voice, () => voiceOn);
+    ui.write("\n"); rl.prompt();
+  }
+  voice.stop(); rl.close();
+  ui.write("  " + dim("I'll remember where we left off. ") + paint(C.jade, "◉") + "\n");
+}
