@@ -18,7 +18,7 @@ export async function cmd_status(ctx) {
     { createNode0Adapter },
     { formatStatus, shouldUseColor },
     { statusWithLocalIdentity },
-    { loadBirthLoopFace },
+    { loadBirthLoopFace, readProfileState },
     { defaultDemaHome },
   ] = await Promise.all([
     import("../../../../packages/node-adapter/src/node0-adapter.js"),
@@ -28,8 +28,12 @@ export async function cmd_status(ctx) {
     import("../../../../packages/core/src/operator-profile.js"),
   ]);
   const adapter = createNode0Adapter();
-  const status = await statusWithLocalIdentity(adapter);
-  const { node_state } = await loadBirthLoopFace(defaultDemaHome());
+  const home = defaultDemaHome();
+  const profileState = await readProfileState(home);
+  const [status, { node_state }] = await Promise.all([
+    statusWithLocalIdentity(adapter, profileState),
+    loadBirthLoopFace(home, profileState),
+  ]);
   const color = argv.includes("--no-color") ? false : shouldUseColor();
   console.log(formatStatus(status, { color, node_state }));
   process.exit(process.exitCode ?? 0);
@@ -39,7 +43,7 @@ export async function cmd_status_json(ctx) {
   const [
     { createNode0Adapter },
     { statusWithLocalIdentity },
-    { loadBirthLoopFace },
+    { loadBirthLoopFace, readProfileState },
     { defaultDemaHome },
     { assessFaceCorrespondence },
   ] = await Promise.all([
@@ -50,8 +54,12 @@ export async function cmd_status_json(ctx) {
     import("../../../../packages/core/src/face-correspondence.js"),
   ]);
   const adapter = createNode0Adapter();
-  const status = await statusWithLocalIdentity(adapter);
-  const { node_state } = await loadBirthLoopFace(defaultDemaHome());
+  const home = defaultDemaHome();
+  const profileState = await readProfileState(home);
+  const [status, { node_state }] = await Promise.all([
+    statusWithLocalIdentity(adapter, profileState),
+    loadBirthLoopFace(home, profileState),
+  ]);
   const face_correspondence = assessFaceCorrespondence({
     runtime_ready: status.ready === true,
     node_state,

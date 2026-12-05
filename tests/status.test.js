@@ -27,6 +27,8 @@ import {
   normalizeNode0Status,
   parseCommandLine,
 } from "../packages/node-adapter/src/node0-adapter.js";
+import { statusWithLocalIdentity } from "../apps/cli/src/lib/status-identity.js";
+import { loadBirthLoopFace } from "../apps/cli/src/lib/birth-loop-profile.js";
 import {
   listReceipts,
   readReceipt,
@@ -48,6 +50,22 @@ test("status formatting includes consent boundary", () => {
   const output = formatStatus(defaultStatus());
   assert.match(output, /Boundary: no action without explicit consent/);
   assert.match(output, /Runtime pulse fired: false/);
+});
+
+test("status identity and birth loop reuse one preloaded profile state", async () => {
+  const profileState = {
+    profile: { preferred_name: "Mumu", name: "Legacy" },
+  };
+  const [status, face] = await Promise.all([
+    statusWithLocalIdentity(
+      { status: async () => ({ human: null }) },
+      profileState,
+    ),
+    loadBirthLoopFace("/path-that-does-not-exist", profileState),
+  ]);
+
+  assert.equal(status.human, "Mumu");
+  assert.equal(face.node_state, "EXISTING_NODE");
 });
 
 test("bounded diagnostic requires ready node and explicit gate", () => {
