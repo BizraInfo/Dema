@@ -217,8 +217,11 @@ export async function runCompanionStudio(libraryPath) {
       state.phase === "running" ? "Esc  cancel" :
       state.view === 2 && answer() ? `Ctrl+E  ${state.detail ? "answer" : "evidence"}    Tab  navigate    Ctrl+K  actions    Ctrl+D  close` :
       "Enter  send    Tab  navigate    Ctrl+K  actions    Ctrl+D  close";
+    const prompt = state.phase === "review" ? "Awaiting your approval." :
+      state.phase === "running" ? "Checking your request." :
+      state.focus === "tabs" || state.focus === "actions" ? "Your draft stays in the composer." : null;
     const result = [rule(width, mode, ["tabs", "actions"].includes(state.focus) || state.phase === "review" ? gold : jade),
-      ...input.render(width),
+      ...(prompt ? [fit(quiet("  " + prompt), width)] : input.render(width)),
       fit(quiet("  " + next), width)];
     return result;
   });
