@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { defaultStatus } from "../../core/src/status.js";
-import { createGatewayHttpAdapter } from "./gateway-http-adapter.js";
 
 
 const LEGACY_SHELLOUT_ADAPTER = {
@@ -221,14 +220,14 @@ export function createNode0Adapter(options = {}) {
   const adapterMode = options.adapterMode ?? process.env.DEMA_NODE0_ADAPTER;
   const gatewayUrl = options.gatewayUrl ?? process.env.DEMA_GATEWAY_URL;
   if (adapterMode === "gateway-http") {
-    return createGatewayHttpAdapter({
+    return createLazyGatewayHttpAdapter({
       baseUrl: gatewayUrl,
       timeoutMs: options.timeoutMs,
     });
   }
 
   if (!adapterMode && gatewayUrl) {
-    return createGatewayHttpAdapter({
+    return createLazyGatewayHttpAdapter({
       baseUrl: gatewayUrl,
       timeoutMs: options.timeoutMs,
     });
@@ -297,6 +296,28 @@ export function createNode0Adapter(options = {}) {
         status,
         requiredConsentPhrase: "GO: Node0 bounded diagnostic activation only",
       };
+    },
+  };
+}
+
+function createLazyGatewayHttpAdapter(options) {
+  let adapterPromise;
+  const getAdapter = () => {
+    adapterPromise ??= import("./gateway-http-adapter.js").then(
+      ({ createGatewayHttpAdapter }) => createGatewayHttpAdapter(options),
+    );
+    return adapterPromise;
+  };
+
+  return {
+    async status() {
+      return (await getAdapter()).status();
+    },
+    async listReceipts() {
+      return [];
+    },
+    async proposeBoundedDiagnostic() {
+      return (await getAdapter()).proposeBoundedDiagnostic();
     },
   };
 }
