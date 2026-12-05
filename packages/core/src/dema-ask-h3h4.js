@@ -172,12 +172,12 @@ const QUESTION_WORDS = new Set(
 );
 const READINESS_QUESTION = /\b(?:prerequisites?|readiness|ready|still needs?|what remains|must .+ before)\b/i;
 const READINESS_WORDS = new Set(["evidence", "readiness", "usable", "verification", "verified", "verify"]);
-const OPEN_REQUIREMENT = /\b(?:not (?:yet )?(?:established|verified|run|tested|approved|complete)|unverified|pending|blocked|missing|requires?|must|before|prerequisites?)\b/i;
+export const OPEN_REQUIREMENT = /\b(?:not (?:yet )?(?:established|verified|run|tested|approved|complete)|unverified|pending|blocked|missing|requires?|must|before|prerequisites?)\b/i;
 const BARE_PASS_LABEL = /(?:^|[:–—]\s*)["`*]*(?:[A-Z0-9]+_)*(?:PASS|PASSED|GREEN|READY|VERIFIED|COMPLETE|COMPLETED)["`*.,\s]*$/i;
 const NEXT_STEP = /^(?:#+\s+(?:one )?next (?:useful )?(?:action|step)|"next_(?:action|step)":\s*\{)$/i;
-const PREREQUISITE = /^(?:obtain|secure|request|complete|run|verify|confirm|check|provide|submit)\b.+\b(?:before|prior to)\b/i;
+export const PREREQUISITE = /^(?:obtain|secure|request|complete|run|verify|confirm|check|provide|submit)\b.+\b(?:before|prior to)\b/i;
 
-function rankExtractivePassages(question, allowed, topK) {
+export function rankExtractivePassages(question, allowed, topK) {
   const readiness = READINESS_QUESTION.test(question);
   const query = new Set(tokenize(question).filter((word) =>
     !QUESTION_WORDS.has(word) && !(readiness && READINESS_WORDS.has(word))));
@@ -203,7 +203,7 @@ function rankExtractivePassages(question, allowed, topK) {
     if (readiness) {
       // A nearby next action can name a dependency in different words from the question.
       const next = lines.find((text, index) =>
-        index > best.index && NEXT_STEP.test(lines[index - 1]) &&
+        index > best.index && (NEXT_STEP.test(lines[index - 1]) || (readiness && index === best.index + 1)) &&
         text.length + best.text.length + 1 <= MAX_EXTRACT_CHARS && PREREQUISITE.test(text));
       if (next) selected.push(next);
     }

@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { basename } from "node:path";
 import { runJob } from "./terminal-workspace.js";
+import { OPEN_REQUIREMENT, PREREQUISITE, rankExtractivePassages, sanitizeAskCorpus } from "../../../packages/core/src/dema-ask-h3h4.js";
 
 const VIEWS = ["Conversation", "Library", "Workshop", "Readiness"];
 const COL = { ink: "F3EEE2", quiet: "AAB8BF", line: "718992", jade: "87E6BE", gold: "F1CA81", rose: "FFB4A8" };
@@ -16,12 +17,61 @@ export function companionIntent(line, awaitingFolder = false) {
     text.match(/^(?:\/count|count(?: the)? folder|count files in|count)\s+(\/.*)$/iu)?.[1]);
   if (path) return { type: "preview", path };
   if (/^(?:count|count (?:a |the )?folder|count my files|explore)$/.test(verb)) return { type: "folder" };
-  if (/^(?:workshop|return|(?:show |open )?(?:my |the )?saved answer|where (?:did we|we) (?:leave off|left off))$/.test(verb)) return { type: "workshop" };
+  if (/^(?:workshop|return|(?:show |open )?(?:my |the )?saved answer)$/.test(verb)) return { type: "workshop" };
   if (/^(?:doctor|readiness|check (?:readiness|my node))$/.test(verb)) return { type: "doctor" };
   if (/^(?:library|(?:show )?(?:my |the )?last count)$/.test(verb)) return { type: "library" };
   if (/^(?:home|conversation)$/.test(verb)) return { type: "home" };
   if (/^(?:help|actions|\?)$/.test(text)) return { type: "help" };
-  return { type: awaitingFolder ? "invalid" : "unknown" };
+  if (awaitingFolder) return { type: "invalid" };
+  if (/^(?:go:|ask(?:\s|$)|count\b|(?:delete|remove|write|edit|move|run|execute|install|send|publish|invent|generate)\b)/i.test(text)) {
+    return { type: "unknown" };
+  }
+  return { type: "information", question: text };
+}
+
+export function answerFromVerifiedSavedContext(question, context) {
+  const saved = context?.continuity?.status === "VERIFIED" ? context.saved_answer : null;
+  const refuse = (reason, text = "I don’t have enough relevant, verified saved evidence to answer that. No action was taken.") =>
+    ({ ok: false, reason, text, freshness: "UNKNOWN", model_invoked: false, action_executed: false });
+  if (!saved?.ok || typeof saved.answer !== "string") return refuse("missing_verified_context");
+  if (Buffer.byteLength(saved.answer) > 100_000) return refuse("saved_context_too_large");
+  if (!/^sha256:[0-9a-f]{64}$/.test(saved.content_hash ?? "") ||
+      !Array.isArray(saved.source_refs) || !saved.source_refs.length ||
+      saved.source_refs.length !== saved.source_hashes?.length ||
+      saved.source_refs.some((ref, i) => typeof ref !== "string" || !ref || ref.startsWith("/") ||
+        ref.split("/").includes("..") || /[\p{Cc}\p{Cf}]/u.test(ref) ||
+        !/^sha256:[0-9a-f]{64}$/.test(saved.source_hashes[i] ?? ""))) {
+    return refuse("saved_context_binding_invalid", "The saved answer could not be verified for display. No action was taken.");
+  }
+  const corpus = sanitizeAskCorpus([{ path: "saved-answer.txt", text: saved.answer }]);
+  if (corpus.allowed_count !== 1) {
+    return refuse("saved_context_not_allowed", "The saved answer needs review before I can use it. No action was taken.");
+  }
+  const cited = new Map(saved.source_refs.map((ref, i) => [ref, saved.source_hashes[i]]));
+  const passages = new Map(saved.source_refs.map(ref => [ref, []]));
+  for (const line of saved.answer.split(/\r?\n/)) {
+    const match = line.match(/^From ([^:]+):\s*(.+)$/);
+    if (match && passages.has(match[1])) passages.get(match[1]).push(match[2]);
+  }
+  const sources = [...passages].flatMap(([path, lines]) => lines.length
+    ? [{ path, content_hash: cited.get(path), text: lines.join("\n") }] : []);
+  const asksForOpenNext = /\b(?:unfinished|incomplete|what remains|remain(?:s)? open|still open|left to do)\b/i.test(question) &&
+    /\b(?:next|prerequisites?|what comes|should .{0,24}\bdo|how .{0,24}\bproceed)\b/i.test(question);
+  const savedQuestion = saved.answer.match(/^Question:\s*(.+)$/m)?.[1];
+  const ranked = rankExtractivePassages(asksForOpenNext && savedQuestion ? savedQuestion : question, sources, 5);
+  const evidence = ranked.flatMap(doc => doc.passages.map(text => ({ path: doc.path, text })));
+  if (!evidence.length) return refuse("insufficient_relevant_evidence");
+  const unresolved = evidence.find(item => OPEN_REQUIREMENT.test(item.text.replaceAll("_", " ")));
+  const next = evidence.find(item => PREREQUISITE.test(item.text));
+  const answerLines = [
+    ...(unresolved ? [`Still open: ${unresolved.text}`] : []),
+    ...(next ? [`Next step: ${next.text}`] : []),
+    ...(!unresolved && !next ? [`Saved evidence: ${evidence.map(item => item.text).join(" ")}`] : []),
+    "Based on saved research. Current status not refreshed.",
+    `Sources: ${[...new Set(evidence.map(item => item.path))].map(path => `${path} (${cited.get(path)})`).join(", ")}`,
+    "No action taken.",
+  ];
+  return { ok: true, text: answerLines.join(" "), freshness: "HISTORICAL", model_invoked: false, action_executed: false };
 }
 
 function answerParts(answer) {
@@ -363,14 +413,14 @@ export async function runCompanionStudio(libraryPath) {
     render();
   }
 
-  function act(type, path) {
+  function act(type, target) {
     if (state.active || ["review", "consent", "submitting"].includes(state.phase)) return;
     state.issue = null;
     state.phase = "ready";
     if (type === "preview") {
       state.phase = "review";
       state.view = 0;
-      state.target = path;
+      state.target = target;
     } else if (type === "folder") {
       state.view = 0;
       if (habitat) {
@@ -380,6 +430,9 @@ export async function runCompanionStudio(libraryPath) {
         state.phase = "folder";
         turn("Dema", "Which folder should I count? Type or paste its absolute path.");
       }
+    } else if (type === "information") {
+      state.view = 0;
+      turn("Dema", answerFromVerifiedSavedContext(target, state.continuity).text);
     } else if (type === "library") changeView(1);
     else if (type === "home") changeView(0);
     else if (type === "workshop" || type === "doctor") start(type);
@@ -399,9 +452,14 @@ export async function runCompanionStudio(libraryPath) {
       render();
       return;
     }
+    if (instruction.type === "information" && state.phase === "opening") {
+      issue("Still opening", "I’m checking your saved Season. Press Enter to ask again.");
+      render();
+      return;
+    }
     input.setValue("");
     turn("You", text);
-    act(instruction.type, instruction.path);
+    act(instruction.type, instruction.path ?? instruction.question);
   };
 
   function showActions() {
