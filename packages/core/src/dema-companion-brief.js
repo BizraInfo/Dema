@@ -50,9 +50,9 @@ export function buildCompanionBrief(obs = {}, { now = Date.now(), name = "Mumo" 
   let continuity = null;
   const last = obs.journal?.last;
   if (last?.at_ms && last.text) {
-    continuity = { line: `Last time (${formatGst(last.at_ms)}) you asked: “${clip(last.text, 110)}”`, source: obs.journal.source, tag: "V", gap: humanDuration(now - last.at_ms) };
+    continuity = { line: `Last time (${formatGst(last.at_ms)}) you asked: “\u2068${clip(last.text, 110)}\u2069”`, source: obs.journal.source, tag: "V", gap: humanDuration(now - last.at_ms) };
   } else if (obs.codexLast?.at_ms && obs.codexLast.text) {
-    continuity = { line: `Last thing you told Codex (${formatGst(obs.codexLast.at_ms)}): “${clip(obs.codexLast.text, 110)}”`, source: obs.codexLast.source, tag: "V", gap: humanDuration(now - obs.codexLast.at_ms) };
+    continuity = { line: `Last thing you told Codex (${formatGst(obs.codexLast.at_ms)}): “\u2068${clip(obs.codexLast.text, 110)}\u2069”`, source: obs.codexLast.source, tag: "V", gap: humanDuration(now - obs.codexLast.at_ms) };
   }
 
   // Node0 seal.

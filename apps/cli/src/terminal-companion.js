@@ -73,11 +73,11 @@ export function renderWhy(brief) {
   return lines.join("\n");
 }
 
-export function renderDecisions(brief) {
+export function renderDecisions(brief, width = 96) {
   const all = [brief.next_step, ...brief.more_decisions].filter(d => d?.go);
   if (!all.length) return "\n  " + paint(C.jade, "Nothing is waiting on you.");
   return ["", "  " + paint(C.ink, "Waiting on you (only you can unlock these)", true),
-    ...all.map((d, i) => `  ${paint(C.gold, String(i + 1), true)}  ${paint(C.ink, d.title)}\n     ${dim(d.why)}\n     ${dim("Unlock:")} ${paint(C.gold, d.go)}${d.needs ? dim("  · " + d.needs) : ""}`)].join("\n");
+    ...all.map((d, i) => `  ${paint(C.gold, String(i + 1), true)}  ${paint(C.ink, d.title)}\n${wrap(dim(d.why), width, "     ")}\n${wrap(`${dim("Unlock:")} ${paint(C.gold, d.go)}`, width, "     ")}${d.needs ? "\n" + wrap(dim("· " + d.needs), width, "     ") : ""}`)].join("\n");
 }
 
 export function renderLease(width = 100) {
@@ -200,7 +200,7 @@ export async function runCompanion(argv = []) {
     if (!line) { rl.prompt(); continue; }
     if (/^\/?(quit|exit|bye)$/i.test(line)) break;
     if (/^\/why$/i.test(line)) ui.write(renderWhy(brief) + "\n");
-    else if (/^\/?decisions$/i.test(line)) ui.write(renderDecisions(brief) + "\n");
+    else if (/^\/?decisions$/i.test(line)) ui.write(renderDecisions(brief, ui.width - 4) + "\n");
     else if (/^\/lease$/i.test(line)) ui.write(renderLease(ui.width) + "\n");
     else if (/^\/home$/i.test(line)) ui.write(renderHome(brief, obs, { width: ui.width }) + "\n");
     else if (/^\/voice(\s+(on|off))?$/i.test(line)) {

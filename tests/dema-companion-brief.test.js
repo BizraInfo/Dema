@@ -25,7 +25,7 @@ test("brief greets by persona with memory continuity and exactly one next step",
   const b = buildCompanionBrief(OBS, { now: NOW });
   assert.equal(b.schema, COMPANION_BRIEF_SCHEMA);
   assert.equal(b.greeting, "Good night, Mumo.");
-  assert.match(b.continuity.line, /Last time .* you asked: “What is preventing/);
+  assert.match(b.continuity.line, /Last time .* you asked: “\u2068What is preventing.*\u2069”/u);
   assert.equal(b.continuity.gap, "3h");
   assert.equal(typeof b.next_step.title, "string");
   assert.equal(b.next_step.id, "rw", "time-critical expiry (<6h) outranks everything");
