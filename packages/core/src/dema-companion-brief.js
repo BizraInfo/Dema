@@ -7,6 +7,8 @@
 // live read, D derived from a receipt or another agent's record, U unknown)
 // and its source, so the screen can stay calm while /why shows the evidence.
 
+import { authorityState, authorityStateBlock } from "./dema-companion-truth-gate.js";
+
 export const COMPANION_BRIEF_SCHEMA = "bizra.dema.companion_brief.v0.1";
 const TZ = "Asia/Dubai";
 
@@ -99,7 +101,9 @@ export function buildCompanionBrief(obs = {}, { now = Date.now(), name = "Mumo" 
     fact("human0", "The Genesis bridge does not currently admit you as HUMAN-0 (it did on Dec 1–2). It is waiting for your exact consent line.", "V", obs.human0.source);
     decisions.push({ id: "human0", urgency: 2, title: "Decide on HUMAN-0 admission in the Genesis bridge", why: "Live Genesis/SAT missions are held until you are admitted.", go: obs.human0.consent ? clip(obs.human0.consent, 140) : "the exact line in the bridge log", needs: "your consent only — I can never type it" });
   } else if (obs.human0?.admitted === true) {
-    fact("human0", "The Genesis bridge admits you as HUMAN-0.", "V", obs.human0.source);
+    fact("human0", `The Genesis bridge's live realm shows you admitted as HUMAN-0 (journal seq ${obs.human0.seq ?? "?"}, recorded before this session — nothing new was admitted today).`, "V", obs.human0.source);
+  } else if (obs.human0 && obs.human0.admitted === null) {
+    unknowns.push({ what: "HUMAN-0 admission", how: "The Genesis bridge realm (127.0.0.1:4301/api/realm) did not answer; check `systemctl --user status bizra-urp-genesis-dema-bridge`." });
   }
 
   // Gateway redirect fail-closed fix.
@@ -130,6 +134,10 @@ export function buildCompanionBrief(obs = {}, { now = Date.now(), name = "Mumo" 
     unknowns,
     facts,
     authority: { executes_actions: false, authority_delta: 0 },
+    authority_states: {
+      human0: authorityState("human0", { human0: obs.human0 ?? { admitted: null } }),
+      rw: authorityState("rw", { closure: obs.closure ?? null, now }),
+    },
   };
 }
 
@@ -152,12 +160,15 @@ export function companionSystemPrompt(brief, { name = "Mumo" } = {}) {
     "Ground rules (non-negotiable):",
     "1. Only state facts that appear in FACTS below; cite them like [F2] or [D:rw]. Never invent numbers, hashes, times or results.",
     "2. If something is not in FACTS, say plainly that you don't know yet and give one concrete way to find out. Never leave him in an unknown state without guidance.",
-    "3. You take no actions and claim none. Decisions that need his GO are his alone; quote the exact unlock phrase character for character (it is typed as its own chat message, never prefixed with sudo or run as a shell command), explain what it unlocks, and never pressure him to grant consent.",
+    "3. You take no actions and claim none. Decisions that need his GO are his alone; quote the exact unlock phrase character for character, explain what it unlocks and that only its owner (named in the decision) can record it — typing it in this chat does not execute it — and never pressure him to grant consent.",
     "4. When asked what blocks him, list ALL open decisions in the order given (most urgent first) — do not skip any.",
     "5. Always end with: “Next:” followed by exactly one concrete step — the most urgent open decision unless he says otherwise.",
+    "6. Truth contract: never say anything was admitted, executed, granted, recorded, refreshed or verified unless the AUTHORITY STATE below says so. A GO phrase typed in this chat is never executed or recorded by you or by this chat; it only counts when its owner records it. If asked whether something happened, read the AUTHORITY STATE; if it says unknown, say unknown.",
     "",
     "FACTS:",
     groundingFacts(brief),
+    "",
+    authorityStateBlock(brief.authority_states ?? {}),
   ].join("\n");
 }
 

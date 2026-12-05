@@ -9,7 +9,9 @@ import {
 } from "../../../packages/core/src/dema-companion-brief.js";
 import {
   gatherCompanionObservations, streamLocalAnswer, recordAsked, voiceAvailable, VOICE_PYTHON, VOICE_SERVER,
+  readActionLog, recordRouted, readHuman0, readClosure,
 } from "./companion-gather.js";
+import { routeInput, claimFilter, actionFooter, authorityState } from "../../../packages/core/src/dema-companion-truth-gate.js";
 
 const NO_COLOR = Boolean(process.env.NO_COLOR) || process.env.TERM === "dumb";
 const hex = h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)).join(";");
@@ -142,6 +144,26 @@ class Voice {
   stop() { this.proc?.kill(); }
 }
 
+// A typed GO never reaches the model. Re-read the owner's records now and show only what they say.
+export async function routeAuthority(route, ui) {
+  const typedAt = Date.now();
+  recordRouted(route);
+  let st = { state: "unknown", detail: "no authoritative record is wired for this decision" };
+  if (route.decision === "human0") st = authorityState("human0", { human0: await readHuman0() });
+  else if (route.decision === "rw") st = authorityState("rw", { closure: readClosure(), now: Date.now(), typedAt });
+  const ladder = ["consent_received", "admitted", "executing", "verified", "refused", "unknown"]
+    .map(k => (k === st.state ? paint(C.gold, `[${k}]`, true) : dim(k))).join(dim(" · "));
+  ui.write("  " + paint(C.gold, "Dema ›", true) + "\n");
+  for (const l of [
+    `That's an unlock phrase for ${route.effect}. I did not run it, send it or record it as consent.`,
+    `Its owner is ${route.owner}.`,
+    `What the owner's records say right now: ${st.state} — ${st.detail}.`,
+  ]) ui.write(wrap(l, ui.width - 12, "         ") + "\n");
+  ui.write("         " + ladder + "\n");
+  ui.write("  " + dim(`authority router · not sent to the model · ${actionFooter(readActionLog())}`) + "\n");
+  return { routed: true, state: st.state };
+}
+
 async function answer(question, brief, history, ui, voice, voiceOn) {
   recordAsked(question);
   const arabic = (question.match(/[\u0600-\u06FF]/g) ?? []).length > question.length * 0.2;
@@ -150,8 +172,11 @@ async function answer(question, brief, history, ui, voice, voiceOn) {
   const messages = [{ role: "system", content: companionSystemPrompt(brief) + "\n\n" + langRule }, ...history.slice(-6), { role: "user", content: question }];
   const frames = ["◐", "◓", "◑", "◒"]; let f = 0, started = false;
   const spin = ui.tty ? setInterval(() => { if (!started) ui.write(`\r  ${paint(C.jade, frames[f++ % 4])} ${dim("thinking locally on Gemma4-12B…")}`); }, 90) : null;
-  const width = ui.width - 12; let pending = "";
-  const emit = raw => {
+  const width = ui.width - 12; let pending = ""; const violations = [];
+  const states = brief.authority_states ?? {};
+  const emit = raw0 => {
+    const checked = claimFilter(raw0, { states }); violations.push(...checked.violations);
+    const raw = checked.text;
     const isNext = /^\s*(Next:|الخطوة الجاية|التالي)/.test(raw);
     for (const l of formatAnswerLine(raw, width)) ui.write("         " + (isNext ? paint(C.gold, l, true) : paint(C.ink, l)) + "\n");
   };
@@ -174,7 +199,9 @@ async function answer(question, brief, history, ui, voice, voiceOn) {
   }
   if (spin) clearInterval(spin);
   if (pending.trim()) emit(pending);
-  ui.write("  " + dim(`local · Gemma4-12B · first word ${(res.first_token_ms / 1000).toFixed(2)}s · ${(res.total_ms / 1000).toFixed(1)}s · grounded in ${brief.facts.length} facts · no actions taken`) + "\n");
+  const removed = violations.length ? ` · ${violations.length} unbacked claim${violations.length > 1 ? "s" : ""} removed` : "";
+  ui.write("  " + dim(`local · Gemma4-12B · first word ${(res.first_token_ms / 1000).toFixed(2)}s · ${(res.total_ms / 1000).toFixed(1)}s · grounded in ${brief.facts.length} facts${removed} · ${actionFooter(readActionLog())}`) + "\n");
+  res.text = claimFilter(res.text, { states }).text; res.violations = violations;
   history.push({ role: "user", content: question }, { role: "assistant", content: res.text });
   if (voiceOn()) {
     const r = await voice.call({ op: "speak", text: speakable(res.text).slice(0, 700), play: true });
@@ -206,7 +233,9 @@ export async function runCompanion(argv = []) {
   if (onceIdx >= 0) {
     const q = argv.slice(onceIdx + 1).join(" ");
     ui.write("  " + paint(C.sky, "Mumo ›", true) + " " + q + "\n");
-    await answer(q, brief, history, ui, voice, () => voiceOn);
+    const route = routeInput(q);
+    if (route.route === "authority") await routeAuthority(route, ui);
+    else await answer(q, brief, history, ui, voice, () => voiceOn);
     voice.stop(); return;
   }
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: "  " + paint(C.sky, "›") + " " });
@@ -230,9 +259,12 @@ export async function runCompanion(argv = []) {
       if (!r.ok || !r.text) ui.write("  " + paint(C.gold, `I didn't catch that${r.error ? ` (${r.error})` : ""}.`) + "\n");
       else {
         ui.write("  " + paint(C.sky, "Mumo ›", true) + " " + r.text + dim(`  (heard · ${r.lang} · ${(r.stt_ms / 1000).toFixed(2)}s)`) + "\n");
-        await answer(r.text, brief, history, ui, voice, () => voiceOn);
+        const heard = routeInput(r.text);
+        if (heard.route === "authority") await routeAuthority(heard, ui);
+        else await answer(r.text, brief, history, ui, voice, () => voiceOn);
       }
     } else if (/^\/help$|^\?$/.test(line)) ui.write(dim("  Just type what you want. /why evidence · decisions · /voice on|off · /listen [secs] · /lease · /home · /quit") + "\n");
+    else if (routeInput(line).route === "authority") await routeAuthority(routeInput(line), ui);
     else await answer(line, brief, history, ui, voice, () => voiceOn);
     ui.write("\n"); rl.prompt();
   }

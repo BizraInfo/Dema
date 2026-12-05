@@ -1,11 +1,12 @@
 // DEMA-COMPANION-RETURN-1A — I/O edge for the companion (read-only, local-only).
 // Every read has a short timeout and degrades to "missing" (→ UNKNOWN with guidance),
-// never to a fake value. The only write is the companion's own journal line.
+// never to a fake value. The only writes are the companion's own journal lines.
 import { readFileSync, realpathSync, existsSync, mkdirSync, appendFileSync, openSync, readSync, fstatSync, closeSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { human0FromRealm } from "../../../packages/core/src/dema-companion-truth-gate.js";
 
 const HOME = homedir();
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -15,6 +16,7 @@ export const PATHS = Object.freeze({
   companionHome: process.env.DEMA_COMPANION_HOME || join(process.env.DEMA_HOME || join(HOME, ".dema"), "companion"),
   codexHistory: process.env.DEMA_CODEX_HISTORY || join(HOME, ".codex/history.jsonl"),
   llmBase: process.env.LLAMACPP_URL || "http://127.0.0.1:8080",
+  genesisBase: process.env.DEMA_GENESIS_URL || "http://127.0.0.1:4301",
   llmKeyFile: process.env.DEMA_LLAMACPP_KEY_FILE || join(HOME, ".config/bizra/llama/gemma4-12b.api-key"),
 });
 
@@ -60,6 +62,7 @@ export function readClosure() {
     remote_write_expires_ms: Date.parse(r.remote_write?.expires_at_utc ?? ""),
     endurance: r.endurance ? { verdict: r.endurance.verdict, samples: r.endurance.samples, drift: r.endurance.drift_count } : null,
     installed_commit: r.installed_source?.commit ?? null, source: PATHS.closure,
+    remote_write: r.remote_write ? { observed_at_utc: r.remote_write.observed_at_utc ?? null, expires_at_utc: r.remote_write.expires_at_utc ?? null, verdict: r.remote_write.verdict ?? null } : null,
   };
 }
 
@@ -97,18 +100,35 @@ export function readGpu() {
   return { ok: true, name, temp: Number(temp), usedMiB: Number(used), totalMiB: Number(total) };
 }
 
-export function readHuman0() {
-  const log = sh("journalctl", ["--user", "-u", "bizra-urp-genesis-dema-bridge", "-b", "-n", "2000", "--no-pager", "-o", "cat"], 2500);
-  if (!log) return null;
-  const lines = log.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (/NOT ADMITTED/.test(lines[i])) {
-      const consent = lines.slice(i, i + 16).join(" ").match(/GO: admit HUMAN-0[^"\n]*?sha256:[0-9a-f]{8,64}/)?.[0] ?? null;
-      return { admitted: false, consent, source: "journalctl --user -u bizra-urp-genesis-dema-bridge -b" };
-    }
-    if (/human HUMAN-0/.test(lines[i])) return { admitted: true, source: "journalctl --user -u bizra-urp-genesis-dema-bridge -b" };
-  }
-  return null;
+// HUMAN-0 from the bridge's live realm (read-only GET on an allowed route). The boot banner in
+// journalctl is NOT authoritative: on 2026-12-05 the bridge started at 23:13:09, before /data was
+// mounted (23:14:30), and its banner said NOT ADMITTED while the journal held HUMAN-0 at seq 1.
+export async function readHuman0() {
+  const source = `GET ${PATHS.genesisBase}/api/realm`;
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 1500);
+    const r = await globalThis.fetch(`${PATHS.genesisBase}/api/realm`, { signal: ctl.signal, redirect: "error" });
+    clearTimeout(t);
+    return human0FromRealm(r.ok ? await r.json() : null, source);
+  } catch { return human0FromRealm(null, source); }
+}
+
+// Companion actions are logged as kind "action" in the journal. The companion has no action path,
+// so this is expected to be empty; null means the log could not be read.
+export function readActionLog() {
+  const file = join(PATHS.companionHome, "journal.jsonl");
+  if (!existsSync(file)) return [];
+  const text = quiet(() => readFileSync(file, "utf8"));
+  if (text == null) return null;
+  return text.split("\n").map(l => quiet(() => JSON.parse(l))).filter(r => r && r.kind === "action");
+}
+
+export function recordRouted(route) {
+  return quiet(() => {
+    mkdirSync(PATHS.companionHome, { recursive: true, mode: 0o700 });
+    appendFileSync(join(PATHS.companionHome, "journal.jsonl"), JSON.stringify({ at_ms: Date.now(), kind: "go_routed_not_executed", decision: route.decision, owner: route.owner }) + "\n", { mode: 0o600 });
+    return true;
+  }) === true;
 }
 
 export function readRedirect(launcher) {
@@ -169,10 +189,10 @@ export async function streamLocalAnswer(messages, onToken, { maxTokens = 600, ti
 
 export async function gatherCompanionObservations() {
   const launcher = readLauncher();
-  const [llm] = await Promise.all([probeLlm()]);
+  const [llm, human0] = await Promise.all([probeLlm(), readHuman0()]);
   return {
     build: readBuild(), launcher, closure: readClosure(), journal: readJournal(), codexLast: readCodexLast(),
-    llm, gpu: readGpu(), human0: readHuman0(), redirect: readRedirect(launcher),
+    llm, gpu: readGpu(), human0, redirect: readRedirect(launcher),
   };
 }
 
