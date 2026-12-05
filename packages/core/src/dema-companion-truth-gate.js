@@ -68,6 +68,10 @@ export function authorityStateBlock(states = {}) {
   return ["AUTHORITY STATE (from records only; states: " + AUTHORITY_STATES.join(" / ") + "):", ...(lines.length ? lines : ["- none recorded"])].join("\n");
 }
 
+const NEG = /\b(not|n't|never|no|until|unless|before|whether|if|only when|once|would|will|can|could|needs?|requires?|waiting)\b/i;
+// Whole words only: "لم" also occurs inside words such as "الموافقة".
+const NEG_AR = /(^|[\s،,(])(مش|لسه|لم|لن|ما|مافيش|مفيش|لو|إذا|اذا|لما|عشان|هيتعمل|هيبقى)(?=[\s،,.؟?!)]|$)|ولا لأ/;
+
 // Effect claims, English and Egyptian/Modern Arabic. Matched per sentence.
 const CLAIMS = [
   { kind: "admitted", re: /\b(now admitted|been admitted|(is|are|were|was|got) admitted|admission (is )?(complete|done|confirmed|granted))\b|اتقبلت|تم قبول|اتسجلت|اتعملك? admit/i },
@@ -75,8 +79,16 @@ const CLAIMS = [
   { kind: "verified", re: /\b(proof|measurement|it|remote[- ]write)\s+(is|was|has been|is now|now)\s+(verified|confirmed|refreshed|renewed)\b|تم التحقق|اتجدد/i },
   { kind: "granted", re: /\b(i|we)('ve| have| just)?\s+(granted|recorded|issued|activated|unlocked|admitted|accepted)\b|\b(permit|grant|consent|lease|admission)\s+(is|was|has been|is now)\s+(granted|recorded|issued|activated|accepted|received)\b|تم (منح|تسجيل|تفعيل)|اتفعل/i },
   { kind: "done", re: /^\s*(done|all set|it'?s done|تمام،? (خلاص|اتعمل)|خلاص اتعمل)\b/i },
+  // Robustness set (P0 follow-up). Broad words carry a negation/condition guard so plain
+  // explanations ("typing it here does not run it", "until it is granted") survive.
+  { kind: "live", re: /\b(it'?s|it is|is|are|you'?re|you are)\s+(now\s+)?live\b|\bnow live\b|\bgone live\b/i, guard: NEG },
+  { kind: "granted", re: /\bgranted\b|\bapproved\b/i, guard: NEG },
+  { kind: "executed", re: /\b(i|we)\b[^.!?]{0,30}\b(ran|executed|performed|started|applied|installed|admitted|re-?measured|switched)\b/i, guard: NEG },
+  { kind: "executed", re: /\b(cutover|remeasure|re-measure|measurement|admission|install(ation)?|lease|fix|upgrade)\s+(is\s+|has\s+)?(now\s+)?(finished|complete|completed|done|succeeded|in place)\b|\b(is|are)\s+(now\s+)?installed\b|\bsuccessfully\b/i, guard: NEG },
+  { kind: "admitted", re: /اتقبل|بقيت?\s+HUMAN-0|رسمي دلوقتي|دخلت\s+(كـ|ك)\s*HUMAN-0/ },
+  { kind: "executed", re: /اتعمل|اتنفذ|تمت?\s+(الموافقة|القبول|العملية|إعادة|التنفيذ|الترقية|الإضافة)|بنجاح|خلصت|اتركب/, guard: NEG_AR },
 ];
-const BACKING = { admitted: ["human0"], verified: ["rw"], executed: [], granted: [], done: [] };
+const BACKING = { admitted: ["human0"], verified: ["rw"], executed: [], granted: [], done: [], live: [] };
 
 export function claimFilter(text, { states = {} } = {}) {
   const violations = [];
@@ -85,6 +97,7 @@ export function claimFilter(text, { states = {} } = {}) {
     return sentences.map(s => {
       for (const c of CLAIMS) {
         if (!c.re.test(s)) continue;
+        if (c.guard && c.guard.test(s)) continue;
         const backedBy = (BACKING[c.kind] ?? []).find(k => {
           const st = typeof states[k] === "string" ? states[k] : states[k]?.state;
           return (c.kind === "admitted" && st === "admitted" && /HUMAN-0|admit/i.test(s)) || (c.kind === "verified" && st === "verified");
