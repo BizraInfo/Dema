@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 // model-broker imports moved to commands/model-broker.js
 // codebase imports moved to commands/codebase.js
@@ -290,6 +289,7 @@ async function cmdCovenant(ctx) {
     }
     try {
       const { screenProposal } = await import("../../../packages/covenant/src/covenant-gate.js");
+      const { readFileSync } = await import("node:fs");
       const proposal = JSON.parse(readFileSync(file, "utf8"));
       const decision = screenProposal(proposal);
       if (wantJson) {
@@ -318,6 +318,7 @@ async function cmdCovenant(ctx) {
     }
     try {
       const { signReceipt } = await import("../../../packages/covenant/src/covenant-gate.js");
+      const { readFileSync } = await import("node:fs");
       const decision = JSON.parse(readFileSync(file, "utf8"));
       const receipt = signReceipt(decision, typedGo, process.env.DEMA_COVENANT_KEY);
       if (wantJson) {
