@@ -245,6 +245,32 @@ export function validateSeasonStateInput(input, { requireSequence = false } = {}
   else if (mnr.length > MAX_MUST_NOT_REPEAT) push("must_not_repeat_too_many");
   else if (!mnr.every((s) => isBoundedText(s))) push("must_not_repeat_malformed");
 
+  // consequence_refs is OPTIONAL — the isnad edge. Each recalled consequence
+  // names the receipt that PRODUCED it. Absent is legal, so historical states
+  // stay byte-identical; present must bind to a consequence actually carried
+  // above, exactly once, by tagged digest. A ref to a consequence this season
+  // does not recall is refused rather than stored: an isnad that cites
+  // something outside its own record is decoration.
+  const crs = input.consequence_refs;
+  if (crs !== undefined && crs !== null) {
+    if (!Array.isArray(crs)) push("consequence_refs_not_array");
+    else if (crs.length > MAX_MUST_NOT_REPEAT) push("consequence_refs_too_many");
+    else {
+      const seen = new Set();
+      for (const ref of crs) {
+        if (!ref || typeof ref !== "object" || Array.isArray(ref)) { push("consequence_refs_malformed"); break; }
+        if (!Object.keys(ref).every((k) => k === "consequence" || k === "producing_receipt_ref")) {
+          push("consequence_refs_malformed"); break;
+        }
+        if (!isBoundedText(ref.consequence)) { push("consequence_refs_malformed"); break; }
+        if (!TAGGED_SHA256_RE.test(String(ref.producing_receipt_ref))) { push("consequence_ref_malformed"); break; }
+        if (!Array.isArray(mnr) || !mnr.includes(ref.consequence)) { push("consequence_ref_unrecalled"); break; }
+        if (seen.has(ref.consequence)) { push("consequence_ref_duplicate"); break; }
+        seen.add(ref.consequence);
+      }
+    }
+  }
+
   // pending_consent: always an array; empty means none. Resume never grants it.
   const pc = input.pending_consent;
   if (!Array.isArray(pc)) push("pending_consent_shape_invalid");
@@ -345,6 +371,12 @@ export function semanticStateBody(state) {
   if (state.pending_effect !== undefined && state.pending_effect !== null) {
     body.pending_effect = state.pending_effect;
   }
+  // Same law for the isnad edge: a consequence binding exists in the canonical
+  // bytes only when the state carries one. A pre-slice state hashes to exactly
+  // what it hashed to before `consequence_refs` was a legal field.
+  if (state.consequence_refs !== undefined && state.consequence_refs !== null) {
+    body.consequence_refs = state.consequence_refs;
+  }
   return body;
 }
 
@@ -398,6 +430,15 @@ export function buildSeasonState(input) {
       prepared_intent_hash: input.pending_effect.prepared_intent_hash,
       effect_kind: input.pending_effect.effect_kind,
     });
+  }
+
+  if (input.consequence_refs !== undefined && input.consequence_refs !== null) {
+    body.consequence_refs = Object.freeze(
+      input.consequence_refs.map((ref) => Object.freeze({
+        consequence: ref.consequence,
+        producing_receipt_ref: ref.producing_receipt_ref,
+      })),
+    );
   }
 
   let state_hash;
@@ -548,13 +589,16 @@ export function verifySeasonState(state) {
   }
   // An alien or missing field changes what the file MEANS even when the covered
   // subset still hashes correctly, so the field set is part of the contract.
-  // `pending_effect` is the one optional field: allowed when present, required
-  // to be absent-or-exact. Everything else stays a closed set, so an alien key
-  // is still a contract violation rather than silently-ignored data.
-  const present = Object.keys(state).filter((k) => k !== "pending_effect").sort();
+  // `pending_effect` and `consequence_refs` are the optional fields: allowed when
+  // present, required to be absent-or-exact. Everything else stays a closed set,
+  // so an alien key is still a contract violation rather than ignored data.
+  const present = Object.keys(state).filter((k) => k !== "pending_effect" && k !== "consequence_refs").sort();
   const expected = [...STATE_FIELDS].sort();
   if (present.length !== expected.length || present.some((k, i) => k !== expected[i])) {
     return Object.freeze({ ok: false, reason: "state_fields_unexpected" });
+  }
+  if (state.consequence_refs !== undefined && state.consequence_refs !== null && !consequenceRefsShapeOk(state.consequence_refs)) {
+    return Object.freeze({ ok: false, reason: "state_contract_violated", blocked_by: Object.freeze(["consequence_refs_malformed"]) });
   }
   if (state.pending_effect !== undefined && state.pending_effect !== null) {
     const peBad = validatePendingEffect(state.pending_effect);
@@ -698,20 +742,141 @@ verifyWorldAnchorRef.addressOf = function addressOf(anchor) {
   return sha256CanonicalJsonV1(body);
 };
 
+// ── v0.3 · the isnad edge ───────────────────────────────────────────────────
+//
+// v0.1 answered "was this state published at this time". v0.3 adds the one
+// question a consequence ledger needs: WHICH receipt PRODUCED this consequence.
+//
+// The field lives INSIDE the hashed body, following the v0.2 precedent, and
+// v0.1/v0.2 remain byte-identical and refuse it: verifySeasonReceipt's closed
+// field list is the fence, so a v0.1 receipt carrying `consequence_refs` fails
+// with receipt_fields_unexpected instead of being quietly widened into
+// acceptance. Widening an older contract is how a version bump becomes a
+// smuggling route.
+export const SEASON_RECEIPT_SCHEMA_V0_3 =
+  "bizra.dema.node0_season_save_receipt.v0.3";
+
+export const RECEIPT_FIELDS_V0_3 = Object.freeze([
+  ...RECEIPT_FIELDS,
+  "consequence_refs",
+]);
+
+export const CONSEQUENCE_REF_SCHEMA = "bizra.dema.consequence_ref.v0.1";
+
+export function receiptBodyV0_3({
+  season_id,
+  state_hash,
+  state_sequence,
+  previous_state_hash,
+  saved_at,
+  consequence_refs,
+}) {
+  return {
+    schema: SEASON_RECEIPT_SCHEMA_V0_3,
+    domain: SEASON_RECEIPT_DOMAIN,
+    season_id,
+    state_hash,
+    state_sequence,
+    previous_state_hash: previous_state_hash ?? null,
+    saved_at,
+    consequence_refs: (consequence_refs ?? []).map((ref) => ({
+      consequence: ref.consequence,
+      producing_receipt_ref: ref.producing_receipt_ref,
+    })),
+  };
+}
+
+export function buildSeasonReceiptV0_3(args) {
+  const body = receiptBodyV0_3(args);
+  return Object.freeze({ ...body, receipt_hash: sha256CanonicalJsonV1(body) });
+}
+
+/**
+ * Resolve the isnad edge. STRONG direction: the recalled consequence cites the
+ * receipt that PRODUCED it, and that citation must OPEN. A digest is a claim
+ * about bytes nobody read, so the bytes are read here, re-hashed, and required
+ * to match — and the opened artefact must itself name the consequence.
+ *
+ * `readReceipt(ref)` is injected: the store owns its own layout and this kernel
+ * does not invent a path. A null/undefined result is UNRESOLVED, never success.
+ *
+ * Self-citation is refused. A producing receipt may not be the save receipt
+ * that carries the ref: that is a claim attesting only itself.
+ */
+export async function verifyConsequenceRefs(refs, { readReceipt, saveReceiptHash } = {}) {
+  if (!Array.isArray(refs)) return Object.freeze({ ok: false, reason: "consequence_refs_not_array" });
+  if (typeof readReceipt !== "function") return Object.freeze({ ok: false, reason: "resolver_missing" });
+  const resolved = [];
+  for (const ref of refs) {
+    if (!ref || typeof ref !== "object" || Array.isArray(ref)) {
+      return Object.freeze({ ok: false, reason: "consequence_ref_malformed" });
+    }
+    if (!isBoundedText(ref.consequence)) {
+      return Object.freeze({ ok: false, reason: "consequence_ref_malformed" });
+    }
+    if (!TAGGED_SHA256_RE.test(String(ref.producing_receipt_ref))) {
+      return Object.freeze({ ok: false, reason: "producing_receipt_ref_malformed" });
+    }
+    if (saveReceiptHash && ref.producing_receipt_ref === saveReceiptHash) {
+      return Object.freeze({ ok: false, reason: "consequence_ref_self_citation" });
+    }
+    let artifact;
+    try {
+      artifact = await readReceipt(ref.producing_receipt_ref);
+    } catch {
+      artifact = null;
+    }
+    if (artifact === null || artifact === undefined) {
+      return Object.freeze({ ok: false, reason: "producing_receipt_unresolved" });
+    }
+    let address;
+    try {
+      address = sha256CanonicalJsonV1(artifact);
+    } catch {
+      return Object.freeze({ ok: false, reason: "producing_receipt_unreadable" });
+    }
+    if (address !== ref.producing_receipt_ref) {
+      return Object.freeze({ ok: false, reason: "producing_receipt_digest_mismatch", recomputed_hash: address });
+    }
+    if (artifact.consequence !== ref.consequence) {
+      return Object.freeze({ ok: false, reason: "producing_receipt_does_not_attest_consequence" });
+    }
+    resolved.push(ref.producing_receipt_ref);
+  }
+  return Object.freeze({ ok: true, resolved_count: resolved.length, resolved: Object.freeze(resolved) });
+}
+
+function consequenceRefsShapeOk(refs) {
+  if (!Array.isArray(refs)) return false;
+  const seen = new Set();
+  for (const ref of refs) {
+    if (!ref || typeof ref !== "object" || Array.isArray(ref)) return false;
+    if (!Object.keys(ref).every((k) => k === "consequence" || k === "producing_receipt_ref")) return false;
+    if (!isBoundedText(ref.consequence)) return false;
+    if (!TAGGED_SHA256_RE.test(String(ref.producing_receipt_ref))) return false;
+    if (seen.has(ref.consequence)) return false;
+    seen.add(ref.consequence);
+  }
+  return true;
+}
+
 /** Verify a receipt against itself AND against the state it claims to attest. */
 export function verifySeasonReceipt(receipt, state) {
   if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
     return Object.freeze({ ok: false, reason: "receipt_not_object" });
   }
   const isV0_2 = receipt.schema === SEASON_RECEIPT_SCHEMA_V0_2;
+  const isV0_3 = receipt.schema === SEASON_RECEIPT_SCHEMA_V0_3;
   if (
-    (receipt.schema !== SEASON_RECEIPT_SCHEMA && !isV0_2) ||
+    (receipt.schema !== SEASON_RECEIPT_SCHEMA && !isV0_2 && !isV0_3) ||
     receipt.domain !== SEASON_RECEIPT_DOMAIN
   ) {
     return Object.freeze({ ok: false, reason: "unknown_schema" });
   }
   const present = Object.keys(receipt).sort();
-  const expected = [...(isV0_2 ? RECEIPT_FIELDS_V0_2 : RECEIPT_FIELDS)].sort();
+  const expected = [
+    ...(isV0_3 ? RECEIPT_FIELDS_V0_3 : isV0_2 ? RECEIPT_FIELDS_V0_2 : RECEIPT_FIELDS),
+  ].sort();
   if (present.length !== expected.length || present.some((k, i) => k !== expected[i])) {
     return Object.freeze({ ok: false, reason: "receipt_fields_unexpected" });
   }
@@ -722,10 +887,13 @@ export function verifySeasonReceipt(receipt, state) {
   if (isV0_2 && !TAGGED_SHA256_RE.test(String(receipt.world_anchor_ref))) {
     return Object.freeze({ ok: false, reason: "world_anchor_ref_malformed" });
   }
+  if (isV0_3 && !consequenceRefsShapeOk(receipt.consequence_refs)) {
+    return Object.freeze({ ok: false, reason: "consequence_refs_malformed" });
+  }
   let recomputed;
   try {
     recomputed = sha256CanonicalJsonV1(
-      isV0_2 ? receiptBodyV0_2(receipt) : receiptBody(receipt),
+      isV0_3 ? receiptBodyV0_3(receipt) : isV0_2 ? receiptBodyV0_2(receipt) : receiptBody(receipt),
     );
   } catch {
     return Object.freeze({ ok: false, reason: "receipt_hash_mismatch" });
@@ -848,6 +1016,9 @@ export function projectContinuation(state) {
     mission_phase: state.mission_phase,
     completed_steps: state.completed_steps,
     must_not_repeat: state.must_not_repeat,
+    // Surfaced only when the state carries the isnad edge, so a pre-slice
+    // projection keeps its exact shape.
+    ...(state.consequence_refs ? { consequence_refs: state.consequence_refs } : {}),
     next_safe_action: state.next_safe_action,
     pending_consent: state.pending_consent,
     consent_granted: false,

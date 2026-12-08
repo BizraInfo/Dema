@@ -36,6 +36,7 @@ import {
   SEASON_STATE_SCHEMA,
   buildSeasonState,
   buildSeasonReceipt,
+  buildSeasonReceiptV0_3,
   buildSeasonHead,
   verifySeasonState,
   verifySeasonReceipt,
@@ -316,13 +317,22 @@ export async function saveSeasonState({
     if (!chain.ok) return refuse(chain.reason);
   }
 
-  const receipt = buildSeasonReceipt({
-    season_id: state.season_id,
-    state_hash: state.state_hash,
-    state_sequence: state.state_sequence,
-    previous_state_hash: state.previous_state_hash,
-    saved_at: state.saved_at,
-  });
+  const receipt = state.consequence_refs
+    ? buildSeasonReceiptV0_3({
+        season_id: state.season_id,
+        state_hash: state.state_hash,
+        state_sequence: state.state_sequence,
+        previous_state_hash: state.previous_state_hash,
+        saved_at: state.saved_at,
+        consequence_refs: state.consequence_refs,
+      })
+    : buildSeasonReceipt({
+        season_id: state.season_id,
+        state_hash: state.state_hash,
+        state_sequence: state.state_sequence,
+        previous_state_hash: state.previous_state_hash,
+        saved_at: state.saved_at,
+      });
 
   for (const d of [statesDir(home, seasonId), receiptsDir(home, seasonId), seqDir(home, seasonId)]) {
     await mkdir(d, { recursive: true, mode: 0o700 });
