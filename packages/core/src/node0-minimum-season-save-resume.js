@@ -803,47 +803,72 @@ export function buildSeasonReceiptV0_3(args) {
  * Self-citation is refused. A producing receipt may not be the save receipt
  * that carries the ref: that is a claim attesting only itself.
  */
+/** The addressing rule for a producing receipt: the BODY, minus any hash it carries. */
+export function consequenceRefAddress(artifact) {
+  const { receipt_hash: _r, anchor_hash: _a, artifact_hash: _b, ...body } = artifact ?? {};
+  return sha256CanonicalJsonV1(body);
+}
+
+/**
+ * Resolve the isnad edge, per entry.
+ *
+ * STRONG direction: the recalled consequence cites the receipt that PRODUCED it,
+ * and that citation must OPEN — bytes read, body re-hashed, digest compared, and
+ * the opened artifact must itself name the consequence. A digest nobody opened is
+ * a claim, not a citation.
+ *
+ * Resolution is reported per entry rather than failing the whole set, so a caller
+ * can never surface a broken ref as cited: an UNRESOLVED entry is labelled
+ * testimony, not evidence. `ok` and `reason` keep the earlier fail-fast shape for
+ * callers that only want a yes/no.
+ */
 export async function verifyConsequenceRefs(refs, { readReceipt, saveReceiptHash } = {}) {
-  if (!Array.isArray(refs)) return Object.freeze({ ok: false, reason: "consequence_refs_not_array" });
-  if (typeof readReceipt !== "function") return Object.freeze({ ok: false, reason: "resolver_missing" });
-  const resolved = [];
+  if (!Array.isArray(refs)) return Object.freeze({ ok: false, reason: "consequence_refs_not_array", entries: Object.freeze([]) });
+  if (typeof readReceipt !== "function") return Object.freeze({ ok: false, reason: "resolver_missing", entries: Object.freeze([]) });
+  const entries = [];
   for (const ref of refs) {
-    if (!ref || typeof ref !== "object" || Array.isArray(ref)) {
-      return Object.freeze({ ok: false, reason: "consequence_ref_malformed" });
-    }
-    if (!isBoundedText(ref.consequence)) {
-      return Object.freeze({ ok: false, reason: "consequence_ref_malformed" });
+    const base = { consequence: ref?.consequence ?? null, producing_receipt_ref: ref?.producing_receipt_ref ?? null };
+    if (!ref || typeof ref !== "object" || Array.isArray(ref) || !isBoundedText(ref.consequence)) {
+      entries.push({ ...base, verification: "MALFORMED", cited: false, reason: "consequence_ref_malformed" });
+      continue;
     }
     if (!TAGGED_SHA256_RE.test(String(ref.producing_receipt_ref))) {
-      return Object.freeze({ ok: false, reason: "producing_receipt_ref_malformed" });
+      entries.push({ ...base, verification: "MALFORMED", cited: false, reason: "producing_receipt_ref_malformed" });
+      continue;
     }
     if (saveReceiptHash && ref.producing_receipt_ref === saveReceiptHash) {
-      return Object.freeze({ ok: false, reason: "consequence_ref_self_citation" });
+      entries.push({ ...base, verification: "SELF_CITATION", cited: false, reason: "consequence_ref_self_citation" });
+      continue;
     }
     let artifact;
-    try {
-      artifact = await readReceipt(ref.producing_receipt_ref);
-    } catch {
-      artifact = null;
-    }
+    try { artifact = await readReceipt(ref.producing_receipt_ref); } catch { artifact = null; }
     if (artifact === null || artifact === undefined) {
-      return Object.freeze({ ok: false, reason: "producing_receipt_unresolved" });
+      entries.push({ ...base, verification: "UNRESOLVED", cited: false, reason: "producing_receipt_unresolved" });
+      continue;
     }
     let address;
-    try {
-      address = sha256CanonicalJsonV1(artifact);
-    } catch {
-      return Object.freeze({ ok: false, reason: "producing_receipt_unreadable" });
+    try { address = consequenceRefAddress(artifact); } catch {
+      entries.push({ ...base, verification: "UNRESOLVED", cited: false, reason: "producing_receipt_unreadable" });
+      continue;
     }
     if (address !== ref.producing_receipt_ref) {
-      return Object.freeze({ ok: false, reason: "producing_receipt_digest_mismatch", recomputed_hash: address });
+      entries.push({ ...base, verification: "DIGEST_MISMATCH", cited: false, reason: "producing_receipt_digest_mismatch", recomputed_hash: address });
+      continue;
     }
     if (artifact.consequence !== ref.consequence) {
-      return Object.freeze({ ok: false, reason: "producing_receipt_does_not_attest_consequence" });
+      // Also the shape a census row takes: bytes that hash right and attest nothing.
+      entries.push({ ...base, verification: "DOES_NOT_ATTEST", cited: false, reason: "producing_receipt_does_not_attest_consequence" });
+      continue;
     }
-    resolved.push(ref.producing_receipt_ref);
+    entries.push({ ...base, verification: "RESOLVED", cited: true });
   }
-  return Object.freeze({ ok: true, resolved_count: resolved.length, resolved: Object.freeze(resolved) });
+  const firstBad = entries.find((e) => !e.cited);
+  return Object.freeze({
+    ok: entries.every((e) => e.cited),
+    reason: firstBad ? firstBad.reason : null,
+    entries: Object.freeze(entries.map((e) => Object.freeze(e))),
+    resolved_count: entries.filter((e) => e.cited).length,
+  });
 }
 
 function consequenceRefsShapeOk(refs) {

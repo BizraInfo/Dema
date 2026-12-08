@@ -44,6 +44,7 @@ import {
   verifySeasonChainLink,
   verifyRepositoryBinding,
   projectContinuation,
+  verifyConsequenceRefs,
 } from "../../core/src/node0-minimum-season-save-resume.js";
 
 export const SEASONS_RELDIR = "seasons";
@@ -454,6 +455,46 @@ export async function seasonStatus({ demaHome, seasonId } = {}) {
  * Pending consent is returned still pending — resume reconstructs authority's
  * ABSENCE as faithfully as it reconstructs anything else.
  */
+/** Resolve a producing receipt by digest from the two places a season keeps them. */
+async function createReceiptResolver(home, seasonId) {
+  return async (ref) => {
+    const name = `${String(ref).replace(":", "-")}.json`;
+    for (const dir of [receiptsDir(home, seasonId), join(home, "receipts")]) {
+      try {
+        const raw = await readFile(join(dir, name), "utf8");
+        return JSON.parse(raw);
+      } catch { /* try the next location */ }
+    }
+    return null;
+  };
+}
+
+/**
+ * The boundary: a recalled consequence is surfaced as CITED only if its ref
+ * opened, re-hashed to the same digest, and named the consequence. Anything else
+ * is labelled testimony with the exact reason. `must_not_repeat` entries with no
+ * ref are marked uncited rather than left to look proven by silence.
+ */
+async function enforceConsequenceRefs(home, seasonId, state, saveReceiptHash) {
+  const refs = Array.isArray(state.consequence_refs) ? state.consequence_refs : [];
+  const recalled = Array.isArray(state.must_not_repeat) ? state.must_not_repeat : [];
+  const resolved = refs.length
+    ? await verifyConsequenceRefs(refs, { readReceipt: await createReceiptResolver(home, seasonId), saveReceiptHash })
+    : Object.freeze({ ok: true, reason: null, entries: Object.freeze([]), resolved_count: 0 });
+  const bound = new Set(resolved.entries.map((e) => e.consequence));
+  return Object.freeze({
+    refs: resolved.entries,
+    uncited: Object.freeze(recalled.filter((c) => !bound.has(c))),
+    counts: Object.freeze({
+      refs: resolved.entries.length,
+      resolved: resolved.entries.filter((e) => e.verification === "RESOLVED").length,
+      unresolved: resolved.entries.filter((e) => e.verification !== "RESOLVED").length,
+      uncited: recalled.filter((c) => !bound.has(c)).length,
+    }),
+    all_resolved: resolved.ok,
+  });
+}
+
 export async function resumeSeason({ demaHome, seasonId, repositoryCommit, repositoryTree } = {}) {
   const loaded = await loadSeasonHead({ demaHome, seasonId });
   if (!loaded.ok) return loaded;
@@ -466,9 +507,27 @@ export async function resumeSeason({ demaHome, seasonId, repositoryCommit, repos
       expected_commit: loaded.state.repository_commit, expected_tree: loaded.state.repository_tree,
     });
   }
+  const continuation = projectContinuation(loaded.state);
+  const consequences = await enforceConsequenceRefs(
+    resolveDemaHome(demaHome), seasonId, loaded.state, loaded.receipt.receipt_hash,
+  );
+  // Only surface the field when the state carried the edge, so a v0.1 state keeps
+  // its exact previous shape.
+  // The edge's contract applies to states that opted into the edge. A state with
+  // no consequence_refs at all stays byte-identical to v0.1 — adding an `uncited`
+  // marker there would change the shape of every historical season.
+  const hasEdge = Array.isArray(loaded.state.consequence_refs) && loaded.state.consequence_refs.length > 0;
+  const projected = hasEdge
+    ? Object.freeze({
+        ...continuation,
+        consequence_refs: consequences.refs,
+        uncited_consequences: consequences.uncited,
+      })
+    : continuation;
   return Object.freeze({
     ok: true, outcome: "OK", reason: null,
-    continuation: projectContinuation(loaded.state),
+    continuation: projected,
+    consequence_report: consequences,
     receipt_hash: loaded.receipt.receipt_hash,
     saved_at: loaded.state.saved_at,
     executed: false, mutated: false, consent_granted: false,
