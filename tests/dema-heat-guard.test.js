@@ -45,20 +45,33 @@ function fakeOwner() {
   };
 }
 
-test("discovers both package sensors by identity and refuses missing, malformed, or disagreeing readings", () => {
+test("discovers the live zone and lets cached corroboration only raise the reading", () => {
   const valid = withSysfs(writePackageSensors, roots => readPackageC({ ...roots, now: () => 1000 }));
   assert.deepEqual(valid, { c: 61, observedAtMs: 1000, zoneC: 61, hwmonC: 61 });
   const malformed = withSysfs(roots => writePackageSensors(roots, { zone: "not-a-number" }), roots => readPackageC(roots));
   assert.equal(malformed, null);
   const negative = withSysfs(roots => writePackageSensors(roots, { zone: "-1000", hwmon: "-1000" }), roots => readPackageC(roots));
   assert.equal(negative, null);
-  const disagreement = withSysfs(roots => writePackageSensors(roots, { zone: "61000", hwmon: "92000" }), roots => readPackageC(roots));
-  assert.equal(disagreement, null);
-  const missing = withSysfs(roots => {
+  // A cached sensor lagging BELOW the live zone must never lower the reported temperature.
+  const lagging = withSysfs(roots => writePackageSensors(roots, { zone: "96000", hwmon: "73000" }), roots => readPackageC(roots));
+  assert.equal(lagging.c, 96); assert.equal(lagging.zoneC, 96); assert.equal(lagging.hwmonC, 73);
+  // A corroborating sensor reading above the zone is the conservative value.
+  const corroborated = withSysfs(roots => writePackageSensors(roots, { zone: "61000", hwmon: "92000" }), roots => readPackageC(roots));
+  assert.equal(corroborated.c, 92); assert.equal(corroborated.zoneC, 61); assert.equal(corroborated.hwmonC, 92);
+  // Missing corroboration still yields a usable live reading.
+  const zoneOnly = withSysfs(roots => {
     const zoneDir = join(roots.thermalRoot, "thermal_zone3"); mkdirSync(zoneDir);
     writeFileSync(join(zoneDir, "type"), "x86_pkg_temp\n"); writeFileSync(join(zoneDir, "temp"), "61000\n");
   }, roots => readPackageC(roots));
-  assert.equal(missing, null);
+  assert.equal(zoneOnly.c, 61); assert.equal(zoneOnly.zoneC, 61); assert.equal(zoneOnly.hwmonC, null);
+  // Missing the live zone is not recoverable from a cached sensor alone.
+  const corroborationOnly = withSysfs(roots => {
+    const hwDir = join(roots.hwmonRoot, "hwmon7"); mkdirSync(hwDir);
+    writeFileSync(join(hwDir, "name"), "coretemp\n");
+    writeFileSync(join(hwDir, "temp1_label"), "Package id 0\n");
+    writeFileSync(join(hwDir, "temp1_input"), "61000\n");
+  }, roots => readPackageC(roots));
+  assert.equal(corroborationOnly, null);
 });
 
 test("unknown, malformed, stale, future, and mismatched observations refuse before workload start", async () => {
@@ -163,6 +176,22 @@ test("completion without owner stop is cancelled and the result is rejected", as
   await assert.rejects(runGuarded(owner, { read: () => sample(reads++ === 1 ? 71 : 70), now: Date.now, sleep: noSleep }),
     error => error instanceof HeatError && error.code === "workload_cleanup_cancelled" && error.stop_confirmed === true && error.partialResult.text === "unaccepted");
   assert.equal(cancels, 1);
+});
+
+test("a live excursion above abortAt is not lowered by a lagging corroborating sensor", async () => {
+  let reads = 0; const owner = fakeOwner();
+  await assert.rejects(runGuarded(owner, {
+    read: () => reads++ === 0 ? sample(70) : sample(96, Date.now(), 96, 73), now: Date.now, sleep: noSleep, pollMs: 1,
+  }), error => error instanceof HeatError && error.code === "thermal_abort" && error.peak_c === 96 &&
+    error.stop_confirmed === true && error.partialResult.text === "partial answer");
+  assert.equal(owner.state.cancels, 1);
+});
+
+test("a sample whose reported value is not the conservative maximum is refused", async () => {
+  const owner = fakeOwner();
+  await assert.rejects(runGuarded(owner, { read: () => sample(73, Date.now(), 73, 96), now: Date.now, sleep: noSleep }),
+    error => error instanceof HeatError && error.code === "sensor_unavailable");
+  assert.equal(owner.state.starts, 0);
 });
 
 test("an unverified provider adapter is rejected before start", async () => {

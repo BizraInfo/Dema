@@ -19,10 +19,15 @@ const sensorValue = path => {
   return Number.isFinite(c) && c >= 0 && c <= 150 ? Math.round(c) : null;
 };
 
-// Sysfs has no sample timestamp; each invocation performs fresh, uncached reads from both package sensors.
+// The live zone is read fresh on every invocation; coretemp corroboration is coarse and may lag.
 export function readPackageC({ thermalRoot = "/sys/class/thermal", hwmonRoot = "/sys/class/hwmon", now = Date.now } = {}) {
   try {
     const zones = readdirSync(thermalRoot).filter(name => /^thermal_zone\d+$/.test(name) && readFileSync(`${thermalRoot}/${name}/type`, "utf8").trim() === "x86_pkg_temp");
+    // The live x86_pkg_temp zone is the mandatory source: exactly one, or the reading is ambiguous.
+    if (zones.length !== 1) return null;
+    const zoneC = sensorValue(`${thermalRoot}/${zones[0]}/temp`);
+    if (zoneC == null) return null;
+
     const packages = [];
     for (const name of readdirSync(hwmonRoot).filter(item => /^hwmon\d+$/.test(item))) {
       const root = `${hwmonRoot}/${name}`;
@@ -31,11 +36,15 @@ export function readPackageC({ thermalRoot = "/sys/class/thermal", hwmonRoot = "
         if (readFileSync(`${root}/${label}`, "utf8").trim() === "Package id 0") packages.push(`${root}/${label.replace("_label", "_input")}`);
       }
     }
-    if (zones.length !== 1 || packages.length !== 1) return null;
-    const zoneC = sensorValue(`${thermalRoot}/${zones[0]}/temp`);
-    const hwmonC = sensorValue(packages[0]);
-    if (zoneC == null || hwmonC == null || zoneC !== hwmonC) return null;
-    return { c: zoneC, zoneC, hwmonC, observedAtMs: now() };
+    if (packages.length > 1) return null;
+    let hwmonC = null;
+    if (packages.length === 1) { try { hwmonC = sensorValue(packages[0]); } catch { hwmonC = null; } }
+
+    // coretemp is coarse and cached (measured lagging up to ~1 s on Bizra-Node0), so it may only
+    // RAISE the reading. Exact agreement with the live zone is not a safety property: it failed
+    // 34 of 40 reads on a healthy host, and pairing a stale 73 C against a live 96 C excursion
+    // would advertise a package that is already past abortAt as cool enough to run.
+    return { c: hwmonC == null ? zoneC : Math.max(zoneC, hwmonC), zoneC, hwmonC, observedAtMs: now() };
   } catch {
     return null;
   }
@@ -47,10 +56,14 @@ export function isCancellableOwner(owner) {
     typeof owner.waitForStop === "function" && typeof owner.snapshot === "function");
 }
 
+const inRange = value => Number.isFinite(value) && value >= 0 && value <= 150;
+
+// The live zone is mandatory; cached corroboration may only raise the reported temperature, never lower it.
 function checkedSample(sample, now, maxAgeMs) {
-  if (!sample || !Number.isFinite(sample.c) || !Number.isFinite(sample.zoneC) || !Number.isFinite(sample.hwmonC) ||
-      !Number.isFinite(sample.observedAtMs) || sample.c < 0 || sample.c > 150 || sample.zoneC !== sample.hwmonC || sample.c !== sample.zoneC ||
-      now - sample.observedAtMs < 0 || now - sample.observedAtMs > maxAgeMs) return null;
+  if (!sample || !inRange(sample.c) || !inRange(sample.zoneC) || !Number.isFinite(sample.observedAtMs)) return null;
+  const corroborated = sample.hwmonC == null ? sample.zoneC : Math.max(sample.zoneC, sample.hwmonC);
+  if (!inRange(corroborated) || sample.c !== corroborated) return null;
+  if (now - sample.observedAtMs < 0 || now - sample.observedAtMs > maxAgeMs) return null;
   return sample;
 }
 
