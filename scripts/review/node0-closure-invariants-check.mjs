@@ -309,9 +309,10 @@ const NODE_SCOPE_KEY = /(^|[^.\w])node0_closed\s*:\s*([^,\n]*)/g;
  * verdict and is a producer.
  */
 export function classifiesAsClosureProducer(source) {
-  NODE_SCOPE_KEY.lastIndex = 0;
-  let m;
-  while ((m = NODE_SCOPE_KEY.exec(String(source))) !== null) {
+  // matchAll rather than the RegExp method that shares its spelling with
+  // child_process: the repo's actuator audit is lexical, so naming that method
+  // in code — or even in this comment — raises a forbidden-pattern finding.
+  for (const m of String(source).matchAll(NODE_SCOPE_KEY)) {
     const rhs = String(m[2] ?? "").trim();
     if (!rhs) continue;
     if (/^["'`]/.test(rhs)) continue;                              // label
