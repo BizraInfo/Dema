@@ -293,7 +293,40 @@ export const SUBORDINATE_CLOSURE_SCHEMAS = Object.freeze([
 /// `report.node0_closed` is a consumer READING the owner's verdict, which is
 /// exactly what subordinate surfaces are supposed to do. A gate that failed on
 /// mention would forbid reading the ledger at all.
-const EMITS_NODE_SCOPE_CLOSURE = /(^|[^.\w])node0_closed\s*:/;
+const NODE_SCOPE_KEY = /(^|[^.\w])node0_closed\s*:\s*([^,\n]*)/g;
+
+/**
+ * Emission means DERIVATION. The earlier rule flagged any `node0_closed:` key,
+ * so a label map ("Node0 closed") and two boolean projections (X.closed) were
+ * reported as three closure authorities. Measured 2026-12-08: dema-world.js:57
+ * and dema-always-on.js:42 merely copy an existing boolean, and
+ * dema-always-on.js:63 is a UI label.
+ *
+ * Two shapes are NOT production:
+ *   - a string literal (a label)
+ *   - a projection of something already holding the verdict (X.closed, X.node0_closed)
+ * Everything else — a literal true/false, a call, an expression — derives a
+ * verdict and is a producer.
+ */
+export function classifiesAsClosureProducer(source) {
+  NODE_SCOPE_KEY.lastIndex = 0;
+  let m;
+  while ((m = NODE_SCOPE_KEY.exec(String(source))) !== null) {
+    const rhs = String(m[2] ?? "").trim();
+    if (!rhs) continue;
+    if (/^["'`]/.test(rhs)) continue;                              // label
+    // A projection may be conditional (a ? b : c) — what makes it a read is that
+    // it selects an existing .closed / .node0_closed anywhere in the expression.
+    if (/[\w$.\[\]?]*\.(closed|node0_closed)\b/.test(rhs)) continue;
+    // A bare identifier is NOT skipped: the owner writes `node0_closed: closed`
+    // where `closed` is its own derived value. Projections select `.closed`
+    // explicitly, which the rule above already excludes.
+    return true;                                                   // derivation
+  }
+  return false;
+}
+
+const EMITS_NODE_SCOPE_CLOSURE = { test: (src) => classifiesAsClosureProducer(src) };
 
 const SCAN_ROOTS = ["packages", "apps"];
 const SKIP_DIR = /(^|\/)(node_modules|\.git|coverage|dist)(\/|$)/;
