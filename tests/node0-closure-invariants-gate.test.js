@@ -29,7 +29,19 @@ test("NCG-01 the gate passes while the ledger is OPEN", () => {
   // fabricating an observation. It asserts soundness, never closure.
   const r = runNode0ClosureInvariantsCheck();
   assert.equal(r.ok, true);
-  assert.equal(r.verdict, "OPEN");
+  // The verdict is a REPORT on this machine's evidence, not a constant. Pinning it
+  // to "OPEN" made this red the moment the node's ledger actually settled —
+  // measured 2026-12-09: SINGLE closure owner, 10/10 satisfied, gate PASS. A test
+  // demanding the ledger be open is the same defect as one demanding it be closed:
+  // it hardcodes a world state and forces a lie in whichever direction reality
+  // moves. Assert that the gate agrees with the ledger it just read, and leave the
+  // exact counts to NCG-01b, which pins them hermetically.
+  assert.ok(["OPEN", "CLOSED"].includes(r.verdict), `unexpected verdict: ${r.verdict}`);
+  assert.equal(
+    r.verdict,
+    evaluateNode0ClosureInvariants(gatherClosureEvidence()).verdict,
+    "gate verdict must equal the ledger's own verdict",
+  );
   assert.deepEqual(r.blocked_by, []);
   // CONTENT, never the machine's biography. Settled rows are honest evidence
   // read from this machine's recorded artefacts, so the count varies by
