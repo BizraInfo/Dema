@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { readPackageC, runGuarded, HeatError, isCancellableOwner } from "../scripts/companion/heat-guard.mjs";
-import { createProcessGroupOwner } from "../scripts/companion/heat-safe-test.mjs";
+import { createProcessGroupOwner } from "../scripts/companion/heat-safe-run.mjs";
 
 const sample = (c, observedAtMs = Date.now(), zoneC = c, hwmonC = c) => ({ c, observedAtMs, zoneC, hwmonC });
 const noSleep = async () => {};

@@ -53,7 +53,7 @@ export function planGroups(files, { forbidden = ["homebase-gather.test.js"] } = 
 
 async function main() {
   const files = process.argv.slice(2);
-  if (!files.length) { console.error("usage: node scripts/companion/heat-safe-test.mjs tests/<focused>.test.js ..."); process.exitCode = 2; return; }
+  if (!files.length) { console.error("usage: node scripts/companion/heat-safe-run.mjs tests/<focused>.test.js ..."); process.exitCode = 2; return; }
   const plan = planGroups(files);
   if (!plan.groups.length) { console.error(`refused tests: ${plan.refused.join(", ")}`); process.exitCode = 2; return; }
   if (plan.refused.length) console.error(`refused tests: ${plan.refused.join(", ")}`);
