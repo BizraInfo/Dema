@@ -95,11 +95,14 @@ test("GREEN — an assembled run may carry aborts IF each is resolved by a later
   // But the truncated stream still is, and so is claiming 100% coverage beside it:
   // a killed invocation covered nothing, whatever its file count says.
   const c = codes(ok);
-  assert.ok(c.includes(REFUSAL.RESULT_COUNT_CONTRADICTS));
-  assert.ok(c.includes(REFUSAL.COVERAGE_OVERSTATED));
+  assert.ok(c.includes(REFUSAL.RESULT_COUNT_CONTRADICTS), "a truncated stream did not finish");
   assert.ok(
     !c.includes(REFUSAL.ABORT_CLAIMED_COMPLETE),
     "a resolved abort must not be reported as an unresolved one",
+  );
+  assert.ok(
+    !c.includes(REFUSAL.COVERAGE_OVERSTATED),
+    "files covered by a later run are covered, whatever killed the earlier one",
   );
 });
 
@@ -115,6 +118,17 @@ test("RED — an UNRESOLVED abort beside a claimed pass is refused", () => {
     pass_claimed: true,
   });
   assert.ok(codes(bad).includes(REFUSAL.ABORT_CLAIMED_COMPLETE));
+});
+
+test("RED — 100% coverage beside an UNRESOLVED truncation is a contradiction", () => {
+  const bad = buildThermalAttestation({
+    unit: "file", method: "assembled",
+    invocations: [{ kind: "file", files: 5, ok: 13, not_ok: 0, aborted_at_c: 95, has_summary: false }],
+    coverage: { files_covered: 5, files_total: 5, thresholds_run: true },
+    thermal: { peak_c: 95, at_limit_flagged: true },
+    pass_claimed: false,
+  });
+  assert.ok(codes(bad).includes(REFUSAL.COVERAGE_OVERSTATED));
 });
 
 test("RED — a truncated stream (no TAP summary) did not finish", () => {

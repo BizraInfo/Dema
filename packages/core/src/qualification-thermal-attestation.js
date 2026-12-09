@@ -174,10 +174,17 @@ export function verifyThermalAttestation(a) {
     if (a.pass_claimed) add(REFUSAL.MALFORMED, "file coverage is missing or non-numeric");
   } else if (covered > total) {
     add(REFUSAL.COVERAGE_OVERSTATED, `files_covered ${covered} exceeds files_total ${total}`);
-  } else if (covered === total && (unresolvedAborts.length > 0 || noSummary.length > 0)) {
+  } else if (
+    covered === total &&
+    (unresolvedAborts.length > 0 ||
+      noSummary.filter((i) => i.resolved_by_later_run !== true).length > 0)
+  ) {
+    // A truncated invocation is not by itself a coverage contradiction: an
+    // assembled run routinely kills one and covers those files in a later one.
+    // It IS a contradiction when nothing declares that later run happened.
     add(
       REFUSAL.COVERAGE_OVERSTATED,
-      "complete coverage is claimed while invocations aborted unresolved or produced no summary",
+      "complete coverage is claimed while an invocation was truncated and not resolved by a later run",
     );
   }
 
