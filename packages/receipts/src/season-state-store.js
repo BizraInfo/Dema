@@ -516,7 +516,11 @@ export async function resumeSeason({ demaHome, seasonId, repositoryCommit, repos
   // The edge's contract applies to states that opted into the edge. A state with
   // no consequence_refs at all stays byte-identical to v0.1 — adding an `uncited`
   // marker there would change the shape of every historical season.
-  const hasEdge = Array.isArray(loaded.state.consequence_refs) && loaded.state.consequence_refs.length > 0;
+  // PRESENCE, not length. A state that carries `consequence_refs: []` opted into the
+  // edge and bound nothing, so its `uncited` report is the whole point and omitting it
+  // would hide exactly the gap this field exists to expose. Only a state with no such
+  // field at all (a v0.1 state) keeps the previous shape byte-identically.
+  const hasEdge = loaded.state.consequence_refs !== undefined && loaded.state.consequence_refs !== null;
   const projected = hasEdge
     ? Object.freeze({
         ...continuation,

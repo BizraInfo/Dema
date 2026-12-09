@@ -238,3 +238,35 @@ test("fence: a consequence citing its own save receipt is self-citation, not isn
     assert.equal(verdict.reason, "consequence_ref_self_citation");
   });
 });
+
+// ── review finding, 2026-12-09 ──────────────────────────────────────────────
+// The store surfaced `uncited_consequences` only when the edge was non-empty, so a
+// state that opted into the edge and bound NOTHING reported nothing — hiding exactly
+// the gap the field exists to expose. Presence, not length.
+test("RED: an explicit empty edge still reports the consequences it left uncited", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dema-uncited-"));
+  try {
+    const saved = await saveSeasonState({
+      demaHome: home,
+      state: seasonState({ consequence_refs: [] }),
+    });
+    assert.equal(saved.ok, true, `empty-edge season must save: ${saved.reason ?? "unknown"}`);
+
+    const resumed = await resumeSeason({
+      demaHome: home,
+      seasonId: SEASON_ID,
+      repositoryCommit: COMMIT,
+      repositoryTree: TREE,
+    });
+    assert.equal(resumed.ok, true, `resume must succeed: ${resumed.reason ?? "unknown"}`);
+    // The consequence is recalled but nothing attests it, so it must be visible.
+    assert.deepEqual(resumed.continuation.must_not_repeat, [CONSEQUENCE]);
+    assert.ok(
+      Array.isArray(resumed.continuation.uncited_consequences),
+      "an opted-in edge with no refs must still surface its uncited consequences",
+    );
+    assert.ok(resumed.continuation.uncited_consequences.includes(CONSEQUENCE));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

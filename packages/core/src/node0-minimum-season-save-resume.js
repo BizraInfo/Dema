@@ -886,6 +886,24 @@ function consequenceRefsShapeOk(refs) {
 }
 
 /** Verify a receipt against itself AND against the state it claims to attest. */
+/**
+ * Two `consequence_refs` edges are the same edge only if every ref names the same
+ * consequence AND the same producing receipt, in order. Absent and present are
+ * different claims: `undefined` means the state opted out of the edge, `[]` means
+ * it opted in and bound nothing.
+ */
+export function sameConsequenceRefs(a, b) {
+  const aAbsent = a === undefined || a === null;
+  const bAbsent = b === undefined || b === null;
+  if (aAbsent || bAbsent) return aAbsent === bAbsent;
+  if (!Array.isArray(a) || !Array.isArray(b)) return false;
+  if (a.length !== b.length) return false;
+  return a.every((x, i) => {
+    const y = b[i];
+    return x && y && x.consequence === y.consequence && x.producing_receipt_ref === y.producing_receipt_ref;
+  });
+}
+
 export function verifySeasonReceipt(receipt, state) {
   if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
     return Object.freeze({ ok: false, reason: "receipt_not_object" });
@@ -935,6 +953,13 @@ export function verifySeasonReceipt(receipt, state) {
       return Object.freeze({ ok: false, reason: "receipt_state_mismatch" });
     }
     if (receipt.season_id !== state.season_id) return Object.freeze({ ok: false, reason: "receipt_state_mismatch" });
+    // Measured 2026-12-09 by review: a v0.3 receipt carrying `consequence_refs: []`
+    // passed every check above beside a state with real refs, because only the
+    // SHAPE of the edge was validated. "Well formed" and "this state's receipt" are
+    // different claims; the digest cannot tell them apart on its own.
+    if (!sameConsequenceRefs(isV0_3 ? receipt.consequence_refs : undefined, state.consequence_refs)) {
+      return Object.freeze({ ok: false, reason: "receipt_consequence_refs_mismatch" });
+    }
   }
   return Object.freeze({ ok: true, receipt_hash: recomputed });
 }

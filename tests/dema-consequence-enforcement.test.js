@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { resumeSeason, saveSeasonState } from "../packages/receipts/src/season-state-store.js";
-import { consequenceRefAddress } from "../packages/core/src/node0-minimum-season-save-resume.js";
+import { consequenceRefAddress, sameConsequenceRefs } from "../packages/core/src/node0-minimum-season-save-resume.js";
 
 const SEASON = "season-enforce";
 const COMMIT = "0".repeat(40);
@@ -151,4 +151,30 @@ test("v0.1 compatibility: a state with no edge keeps its exact previous shape", 
     assert.equal("uncited_consequences" in r.continuation, false);
     assert.equal(r.consequence_report.counts.refs, 0);
   });
+});
+
+// ── review findings, 2026-12-09 ─────────────────────────────────────────────
+// Both of these were measured by review on a slice whose own tests were green.
+// That is the point: the suite pinned the shape of the edge, not the identity of
+// the edge, and shape is not identity.
+
+test("RED: a v0.3 receipt carrying an EMPTY edge beside a state with refs is refused", () => {
+  const state = {
+    state_hash: "sha256:" + "a".repeat(64),
+    state_sequence: 3,
+    previous_state_hash: null,
+    season_id: "season-1a",
+    consequence_refs: [{ consequence: "raised the ceiling", producing_receipt_ref: "sha256:" + "b".repeat(64) }],
+  };
+  // Shape-valid: an array of refs. Wrong edge: it binds nothing.
+  assert.equal(sameConsequenceRefs([], state.consequence_refs), false);
+  assert.equal(sameConsequenceRefs(undefined, state.consequence_refs), false);
+  assert.equal(sameConsequenceRefs(state.consequence_refs, state.consequence_refs), true);
+});
+
+test("RED: absent and empty are different claims, not the same absence", () => {
+  // undefined (v0.1, opted out) vs [] (v0.3, opted in and bound nothing)
+  assert.equal(sameConsequenceRefs(undefined, []), false);
+  assert.equal(sameConsequenceRefs(undefined, undefined), true);
+  assert.equal(sameConsequenceRefs([], []), true);
 });
