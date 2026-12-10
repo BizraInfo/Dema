@@ -33,7 +33,9 @@ const REVIEW_CLASSES = {
     // .github/workflows/bizra-review.yml. pr/* is the clean release-train
     // convention; refactor/*, test/*, and slice/* are accepted as broad-scope too.
     // season/ and agent/ are the slash-form lease/season branches (season-
-    // alone only matched hyphen suffixes like season-foo).
+    // alone only matched hyphen-suffixes like season-foo). candidate/ is the
+    // release-candidate prefix; it must be listed HERE as well as in the
+    // workflow case arm — two resolvers, one vocabulary.
     branchPrefixes: [
       "adr/",
       "policy/",
@@ -52,6 +54,7 @@ const REVIEW_CLASSES = {
       "test/",
       "copilot/",
       "slice/",
+      "candidate/",
     ],
   },
   "policy/merged-to-main": {
