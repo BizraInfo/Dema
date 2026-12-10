@@ -61,9 +61,118 @@ async function gitSummary(cwd) {
   return { git: { head, branch, dirty_files, ahead }, recent_commits };
 }
 
+// Pure gate-log content parser with provenance binding and fail-closed
+// negative controls:
+// 1. Unrelated source tree (head or dirty-tree mismatch) -> provenance_status: "mismatch"
+// 2. Successful early phase followed by later failure -> status: "fail"
+// 3. Missing aggregate completion -> status: "missing"
+// 4. Zero tests and zero failures -> status: "missing" (Empty != pass)
+export function parseGateLogContent(
+  content,
+  kind,
+  { age_hours = null, log_path = null, current_git = null } = {},
+) {
+  const base = {
+    status: "missing",
+    ...(kind === "test" ? { tests_total: null } : {}),
+    age_hours,
+    log_path,
+  };
+  if (typeof content !== "string" || content.length === 0) {
+    return base;
+  }
+
+  let provenance = {};
+  const provMatch = content.match(
+    /\[G8 PROVENANCE\]\s+git_head=(\S+)(?:\s+dirty_files=(\d+))?(?:\s+tree_clean=(true|false))?/,
+  );
+  if (provMatch) {
+    const logHead = provMatch[1];
+    const logTreeClean =
+      provMatch[3] !== undefined
+        ? provMatch[3] === "true"
+        : provMatch[2] !== undefined
+          ? Number(provMatch[2]) === 0
+          : null;
+    let provenance_status = "verified";
+    if (current_git && typeof current_git.head === "string") {
+      const headMatches =
+        current_git.head.startsWith(logHead) ||
+        logHead.startsWith(current_git.head);
+      const dirtyMismatch =
+        logTreeClean === true && Number(current_git.dirty_files) > 0;
+      if (!headMatches || dirtyMismatch) {
+        provenance_status = "mismatch";
+      }
+    }
+    provenance = {
+      provenance_status,
+      git_head: logHead,
+      ...(logTreeClean !== null ? { tree_clean: logTreeClean } : {}),
+    };
+  }
+
+  const terminalFailRe =
+    /\[G8 [^\]]*\].*Exit 1|exited 1; failing closed|^Error: Command failed:|\bExit 1\b|\bFAIL\b/m;
+
+  if (kind === "test") {
+    const failMatches = [...content.matchAll(/^# fail (\d+)/gm)];
+    const totalMatches = [...content.matchAll(/^# tests (\d+)/gm)];
+    const lastFail = failMatches.at(-1);
+    const lastTotal = totalMatches.at(-1);
+    const tests_total = lastTotal ? Number(lastTotal[1]) : null;
+    if (!lastFail || !lastTotal) {
+      const hasTopNotOk = /^not ok \d+/m.test(content) || terminalFailRe.test(content);
+      return {
+        ...base,
+        status: hasTopNotOk ? "fail" : "missing",
+        tests_total,
+        ...provenance,
+      };
+    }
+    const failCount = Number(lastFail[1]);
+    const tailAfterTap = content.slice(lastFail.index + lastFail[0].length);
+    if (failCount > 0 || terminalFailRe.test(tailAfterTap)) {
+      return { ...base, status: "fail", tests_total, ...provenance };
+    }
+    if (tests_total === null || tests_total <= 0) {
+      return { ...base, status: "missing", tests_total: 0, ...provenance };
+    }
+    if (provenance.provenance_status === "mismatch") {
+      return { ...base, status: "missing", tests_total, ...provenance };
+    }
+    return { ...base, status: "pass", tests_total, ...provenance };
+  }
+
+  // kind === "check": locate the final completion marker and ensure no failure
+  // marker appears after it (so an early inner TAP pass cannot mask a later gate failure).
+  const completionMatches = [
+    ...content.matchAll(
+      /(\[G8 GATE EXIT EVIDENCE\] aggregate check emitted start \+ complete; every declared gate returned zero[^\n]*Exit 0\.|\[G8 GATE\] Clean run: 0 failures[^\n]*|Clean run: 0 failures[^\n]*)/g,
+    ),
+  ];
+  const lastCompletion = completionMatches.at(-1);
+  if (!lastCompletion) {
+    return {
+      ...base,
+      status: terminalFailRe.test(content) ? "fail" : "missing",
+      ...provenance,
+    };
+  }
+  const tailAfterCompletion = content.slice(
+    lastCompletion.index + lastCompletion[0].length,
+  );
+  if (terminalFailRe.test(tailAfterCompletion)) {
+    return { ...base, status: "fail", ...provenance };
+  }
+  if (provenance.provenance_status === "mismatch") {
+    return { ...base, status: "missing", ...provenance };
+  }
+  return { ...base, status: "pass", ...provenance };
+}
 // Newest matching gate log: status is parsed from real run markers, and when a
 // log has none it is treated as MISSING (unbindable evidence), never as pass.
-async function newestGateLog(dir, marker, nowMs, kind) {
+async function newestGateLog(dir, marker, nowMs, kind, currentGit = null) {
   const missing = { status: "missing", age_hours: null, log_path: null, ...(kind === "test" ? { tests_total: null } : {}) };
   let entries;
   try {
@@ -90,24 +199,11 @@ async function newestGateLog(dir, marker, nowMs, kind) {
   } catch {
     return missing;
   }
-  if (kind === "test") {
-    const failMatch = content.match(/^# fail (\d+)/m);
-    const totalMatch = content.match(/^# tests (\d+)/m);
-    if (!failMatch) return { ...missing, log_path };
-    return {
-      status: Number(failMatch[1]) === 0 ? "pass" : "fail",
-      tests_total: totalMatch ? Number(totalMatch[1]) : null,
-      age_hours,
-      log_path,
-    };
-  }
-  if (/Clean run: 0 failures/.test(content)) {
-    return { status: "pass", age_hours, log_path };
-  }
-  if (/Exit 1|FAIL/.test(content)) {
-    return { status: "fail", age_hours, log_path };
-  }
-  return { ...missing, log_path };
+  return parseGateLogContent(content, kind, {
+    age_hours,
+    log_path,
+    current_git: currentGit,
+  });
 }
 
 async function readBlockersFile(path) {
@@ -127,8 +223,8 @@ async function gatherStandInput(argv) {
   const logDir = process.env.DEMA_STAND_LOG_DIR || DEFAULT_LOG_DIR;
   const { git, recent_commits } = await gitSummary(process.cwd());
   const [testGate, checkGate] = await Promise.all([
-    newestGateLog(logDir, "npm-test", nowMs, "test"),
-    newestGateLog(logDir, "npm-check", nowMs, "check"),
+    newestGateLog(logDir, "npm-test", nowMs, "test", git),
+    newestGateLog(logDir, "npm-check", nowMs, "check", git),
   ]);
   const blockers = await readBlockersFile(argValue(argv, "--blockers"));
   const drain = argValue(argv, "--drain") ?? null;

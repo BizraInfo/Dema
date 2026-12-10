@@ -34,6 +34,8 @@ import { homedir } from "node:os";
 
 import {
   SEASON_STATE_SCHEMA,
+  SEASON_SELECTION_SCHEMA,
+  isValidSeasonSelection,
   buildSeasonState,
   buildSeasonReceipt,
   buildSeasonHead,
@@ -279,7 +281,7 @@ export async function loadSeasonHead({ demaHome, seasonId } = {}) {
  * here — the seam has to be the module's own.
  */
 export async function saveSeasonState({
-  demaHome, state: input, ops = DEFAULT_STORE_OPS, hooks = {},
+  demaHome, state: input, ops = DEFAULT_STORE_OPS, hooks = {}, verifiedAskHash,
 } = {}) {
   const home = resolveDemaHome(demaHome);
   const seasonId = input?.season_id;
@@ -290,6 +292,10 @@ export async function saveSeasonState({
   if (!current.ok) return current;
   const prevState = current.outcome === "EMPTY" ? null : current.state;
 
+  // Generic checkpoint imports can preserve a pin but cannot introduce or replace it.
+  const askHash = verifiedAskHash ?? prevState?.saved_ask_hash;
+  if (input.saved_ask_hash !== undefined && input.saved_ask_hash !== askHash) return refuse("ask_pin_required");
+
   // 3. bind the new state to the previous state hash
   const nextSequence = prevState ? prevState.state_sequence + 1 : 1;
   if (input.state_sequence !== undefined && input.state_sequence !== nextSequence) {
@@ -299,6 +305,7 @@ export async function saveSeasonState({
   // 1+4. validate the contract and hash the semantic state
   const built = buildSeasonState({
     ...input,
+    ...(askHash !== undefined ? { saved_ask_hash: askHash } : {}),
     state_sequence: nextSequence,
     previous_state_hash: prevState ? prevState.state_hash : null,
   });
@@ -509,11 +516,29 @@ export async function listSeasons({ demaHome } = {}) {
   const home = resolveDemaHome(demaHome);
   try {
     const entries = await readdir(join(home, SEASONS_RELDIR), { withFileTypes: true });
+    const seasonIds = entries.filter((e) => e.isDirectory() && SEASON_ID_RE.test(e.name)).map((e) => e.name).sort();
+    const selectionPath = join(home, SEASONS_RELDIR, "CURRENT.json");
+    if (!(await withinHome(home, selectionPath))) {
+      return refuse("season_selection_escapes_home", { season_ids: [] });
+    }
+    const selection = await readJson(selectionPath);
+    if (selection.error || (selection.found && !isValidSeasonSelection(selection.value))) {
+      return refuse("season_selection_invalid", { season_ids: [], detail: selection.error ?? "malformed_selection" });
+    }
+    const selectedSeasonId = selection.found ? selection.value.season_id : null;
+    if (selectedSeasonId && !seasonIds.includes(selectedSeasonId)) {
+      return refuse("season_selection_missing_history", { season_ids: seasonIds });
+    }
+    if (selectedSeasonId) {
+      const loaded = await loadSeasonHead({ demaHome: home, seasonId: selectedSeasonId });
+      if (!loaded.ok || loaded.outcome === "EMPTY") {
+        return refuse("season_selection_invalid_history", { season_ids: seasonIds, detail: loaded.reason ?? "empty_history" });
+      }
+    }
     return Object.freeze({
       ok: true,
-      season_ids: Object.freeze(
-        entries.filter((e) => e.isDirectory() && SEASON_ID_RE.test(e.name)).map((e) => e.name).sort(),
-      ),
+      season_ids: Object.freeze(seasonIds),
+      selected_season_id: selectedSeasonId,
     });
   } catch (error) {
     if (error?.code === "ENOENT") {
@@ -525,6 +550,31 @@ export async function listSeasons({ demaHome } = {}) {
       reason: `season_listing_failed:${error?.code ?? "unknown"}`,
     });
   }
+}
+
+/** Save only the operator's explicit history choice; HEAD remains the owner. */
+export async function selectSeason({ demaHome, seasonId } = {}) {
+  const home = resolveDemaHome(demaHome);
+  const loaded = await loadSeasonHead({ demaHome: home, seasonId });
+  if (!loaded.ok) return loaded;
+  if (loaded.outcome === "EMPTY") return refuse("season_selection_empty_history");
+  const dir = join(home, SEASONS_RELDIR);
+  if (!(await withinHome(home, dir))) return refuse("season_selection_escapes_home");
+  try {
+    await replaceFileAtomic(dir, join(dir, "CURRENT.json"), JSON.stringify({
+      schema: SEASON_SELECTION_SCHEMA,
+      season_id: seasonId,
+    }, null, 2) + "\n");
+  } catch (error) {
+    return refuse("season_selection_write_failed", { detail: error?.code ?? "unknown" });
+  }
+  const observed = await listSeasons({ demaHome: home });
+  if (!observed.ok) return observed;
+  if (observed.selected_season_id !== seasonId) return refuse("season_selection_changed");
+  return Object.freeze({
+    ok: true, outcome: "OK", season_id: seasonId,
+    selection_written: true, consent_granted: false, authority_delta: 0,
+  });
 }
 
 export const _internal = Object.freeze({

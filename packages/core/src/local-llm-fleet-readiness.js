@@ -25,6 +25,13 @@ const CANON_QA_CANDIDATES = Object.freeze([
   { provider: "lmstudio", model: "google/gemma-4-12b", reason: "canon_qa_gemma_12b" },
 ]);
 
+const PROVIDER_ENDPOINT_ENV = Object.freeze({
+  lmstudio: "DEMA_LM_STUDIO_URL",
+  llamacpp: "DEMA_LLAMACPP_URL",
+  ollama: "DEMA_OLLAMA_URL",
+  unsloth: "DEMA_UNSLOTH_URL",
+});
+
 const WHAT_THIS_DOES_NOT_PROVE = Object.freeze([
   "No model was invoked, loaded into VRAM, or prompted — this is a read-only readiness report.",
   "LM Studio loaded-model state is not observable without inference; a catalog match may still block live talk until the operator loads the model in LM Studio.",
@@ -44,6 +51,56 @@ function normalizeIdSet(ids) {
   return new Set(ids.filter((id) => typeof id === "string" && id.length > 0));
 }
 
+function routeEnvForProbe(provider, probe, env) {
+  const key = PROVIDER_ENDPOINT_ENV[provider];
+  const observed = probe?.endpoint;
+  if (!key || typeof observed !== "string" || observed.trim() === ""
+      || (typeof env?.[key] === "string" && env[key].trim() !== "")) return env;
+  return { ...env, [key]: observed };
+}
+
+// The probe supplies observations only. Authority remains with the mission owner.
+export function buildDynamicLocalCandidates(probes = {}, env = {}) {
+  const candidates = [];
+  for (const provider of ["llamacpp", "ollama", "unsloth", "lmstudio"]) {
+    const probe = probes[provider];
+    if (!probe) continue;
+    const installed = normalizeIdSet(probe.installed_model_ids);
+    const servedIds = provider === "lmstudio" ? normalizeIdSet(probe.loaded_model_ids) : installed;
+    for (const model of [...installed].sort()) {
+      const route = buildLocalLlmProviderRoute({ provider, model, env: routeEnvForProbe(provider, probe, env) });
+      const endpointMatchesProbe = typeof probe.endpoint !== "string"
+        || route.provider_base_url === probe.endpoint;
+      const reachable = probe.reachable === true;
+      const served = reachable && servedIds.has(model);
+      const auth = probe.auth_ready === true ? true : probe.auth_ready === false ? false : null;
+      const apiQualified = provider !== "unsloth" || probe.completion_proven === true;
+      const eligible = served && auth !== false && route.router_status === "preview_ready"
+        && route.model_allowed && route.target_is_localhost && !route.endpoint_override_invalid
+        && endpointMatchesProbe
+        && apiQualified;
+      const states = {
+        DISCOVERED: true,
+        REACHABLE: reachable,
+        MODEL_SERVED: served,
+        AUTH_READY: auth,
+        INVOCATION_ELIGIBLE: Boolean(eligible),
+        COMPLETION_VERIFIED: probe.completion_proven === true,
+        BLOCKED: !eligible,
+      };
+      const blocking_reason = !reachable ? "provider_unreachable"
+        : !served ? "model_not_served" : auth === false ? "provider_authentication_blocked"
+        : !apiQualified ? "provider_api_unqualified"
+          : !endpointMatchesProbe ? "provider_endpoint_mismatch"
+            : route.router_status !== "preview_ready" || !route.model_allowed
+              || !route.target_is_localhost || route.endpoint_override_invalid
+              ? "route_configuration_blocked" : null;
+      candidates.push(deepFreeze({ provider, model, endpoint: route.provider_base_url, states, blocking_reason }));
+    }
+  }
+  return Object.freeze(candidates);
+}
+
 function providerEntryFromRegistry(provider) {
   const entry = LOCAL_LLM_PROVIDER_REGISTRY[provider];
   if (!entry) return null;
@@ -56,8 +113,8 @@ function providerEntryFromRegistry(provider) {
   });
 }
 
-function assessTalkRoute({ provider, model, probe }) {
-  const route = buildLocalLlmProviderRoute({ provider, model });
+function assessTalkRoute({ provider, model, probe, env = {} }) {
+  const route = buildLocalLlmProviderRoute({ provider, model, env: routeEnvForProbe(provider, probe, env) });
   const installed = normalizeIdSet(probe?.installed_model_ids);
   const loaded = normalizeIdSet(probe?.loaded_model_ids);
   const base = Object.freeze({
@@ -88,6 +145,13 @@ function assessTalkRoute({ provider, model, probe }) {
       blocking_reason: "model_not_allowlisted",
     });
   }
+  if (route.router_status !== "preview_ready" || !route.target_is_localhost
+      || route.endpoint_override_invalid) {
+    return deepFreeze({ ...base, live_talk_status: "blocked", blocking_reason: "route_configuration_blocked" });
+  }
+  if (typeof probe?.endpoint === "string" && route.provider_base_url !== probe.endpoint) {
+    return deepFreeze({ ...base, live_talk_status: "blocked", blocking_reason: "provider_endpoint_mismatch" });
+  }
   if (probe?.reachable !== true) {
     return deepFreeze({
       ...base,
@@ -95,6 +159,16 @@ function assessTalkRoute({ provider, model, probe }) {
       blocking_reason: "provider_unreachable",
       provider_error: probe?.error ?? null,
     });
+  }
+  const observed = buildDynamicLocalCandidates({ [provider]: probe }, env)
+    .find((candidate) => candidate.model === model);
+  if (observed?.states.INVOCATION_ELIGIBLE) {
+    return deepFreeze({ ...base, live_talk_status: observed.states.COMPLETION_VERIFIED ? "ready" : "eligible", blocking_reason: null,
+      capability_states: observed.states });
+  }
+  if (probe?.auth_ready === false) {
+    return deepFreeze({ ...base, live_talk_status: "blocked",
+      blocking_reason: "provider_authentication_blocked" });
   }
   if (provider === "ollama") {
     if (!installed.has(model)) {
@@ -104,14 +178,7 @@ function assessTalkRoute({ provider, model, probe }) {
         blocking_reason: "model_not_installed",
       });
     }
-    if (!loaded.has(model)) {
-      return deepFreeze({
-        ...base,
-        live_talk_status: "blocked",
-        blocking_reason: "model_not_loaded",
-      });
-    }
-    return deepFreeze({ ...base, live_talk_status: "ready", blocking_reason: null });
+    return deepFreeze({ ...base, live_talk_status: "eligible", blocking_reason: null });
   }
   if (provider === "lmstudio") {
     if (!installed.has(model)) {
@@ -137,14 +204,22 @@ function assessTalkRoute({ provider, model, probe }) {
         blocking_reason: "model_not_served_by_llamacpp_server",
       });
     }
-    if (probe?.completion_proven !== true || !loaded.has(model)) {
-      return deepFreeze({
-        ...base,
-        live_talk_status: "blocked",
-        blocking_reason: "llamacpp_completion_not_proven",
-      });
-    }
-    return deepFreeze({ ...base, live_talk_status: "ready", blocking_reason: null });
+    return deepFreeze({ ...base, live_talk_status: "eligible", blocking_reason: null,
+      capability_states: {
+        DISCOVERED: true, REACHABLE: true, MODEL_SERVED: true,
+        AUTH_READY: probe?.auth_ready === true ? true : probe?.auth_ready === false ? false : null,
+        INVOCATION_ELIGIBLE: probe?.auth_ready !== false,
+        COMPLETION_VERIFIED: probe?.completion_proven === true,
+        BLOCKED: probe?.auth_ready === false,
+      } });
+  }
+  if (provider === "unsloth") {
+    return deepFreeze({
+      ...base,
+      live_talk_status: "blocked",
+      blocking_reason: observed?.blocking_reason ?? "provider_api_unqualified",
+      capability_states: observed?.states ?? null,
+    });
   }
   return deepFreeze({
     ...base,
@@ -166,6 +241,7 @@ function mapInventoryToProvidersShape(inventoryProviders) {
       installed_model_ids: (ollama.models ?? []).map((m) => m.id),
       loaded_model_ids: (ollama.active ?? []).map((m) => m.id),
       load_observability: "ollama_ps",
+      auth_ready: ollama.reachable === true,
     },
     lmstudio: {
       provider: "lmstudio",
@@ -177,7 +253,9 @@ function mapInventoryToProvidersShape(inventoryProviders) {
       installed_model_ids: (lmStudio.models ?? []).map((m) => m.id),
       loaded_model_ids: [],
       load_observability: "catalog_only",
+      auth_ready: lmStudio.reachable === true,
     },
+    unsloth: null,
     llamacpp: null,
     disk_gguf_candidates: (downloads.models ?? []).map((m) => m.id),
   };
@@ -196,7 +274,19 @@ function pickCanonQaRoute(probes, env = {}) {
       reason: "operator_env_defaults",
     });
   }
-  for (const c of CANON_QA_CANDIDATES) ordered.push(c);
+  const providerRank = { llamacpp: 0, ollama: 1, unsloth: 2, lmstudio: 3 };
+  const dynamic = [...buildDynamicLocalCandidates(probes, env)].sort((a, b) =>
+    (a.model === "gemma4-12b" ? -1 : providerRank[a.provider] * 100)
+      - (b.model === "gemma4-12b" ? -1 : providerRank[b.provider] * 100)
+      || a.model.localeCompare(b.model));
+  for (const candidate of dynamic) {
+    if (candidate.states.INVOCATION_ELIGIBLE) {
+      ordered.push({ provider: candidate.provider, model: candidate.model, reason: "observed_eligible_model" });
+    }
+  }
+  for (const c of CANON_QA_CANDIDATES) {
+    if (normalizeIdSet(probes[c.provider]?.installed_model_ids).has(c.model)) ordered.push(c);
+  }
   const ollama = probes.ollama;
   if (ollama?.reachable === true) {
     for (const id of normalizeIdSet(ollama.loaded_model_ids)) {
@@ -221,9 +311,10 @@ function pickCanonQaRoute(probes, env = {}) {
       provider: cand.provider,
       model: cand.model,
       probe,
+      env,
     });
     assessed.push({ cand, route });
-    if (route.live_talk_status === "ready") {
+    if (route.live_talk_status === "ready" || route.live_talk_status === "eligible") {
       return deepFreeze({
         role: "canon_qa",
         selection_reason: cand.reason,
@@ -337,6 +428,7 @@ export function buildLocalLlmFleetReadiness({
     lmstudio: provider_probes.lmstudio ?? null,
     llamacpp: provider_probes.llamacpp ?? null,
     ollama: provider_probes.ollama ?? null,
+    unsloth: provider_probes.unsloth ?? null,
   };
   const inventoryShape =
     inventory_providers ??
@@ -360,7 +452,7 @@ export function buildLocalLlmFleetReadiness({
       : {});
 
   const providers = Object.freeze(
-    ["lmstudio", "llamacpp", "ollama"].map((name) =>
+    ["lmstudio", "llamacpp", "ollama", "unsloth"].map((name) =>
       buildProviderReport(probes[name] ?? providerEntryFromRegistry(name)),
     ),
   );
@@ -382,6 +474,7 @@ export function buildLocalLlmFleetReadiness({
     truth_label: LOCAL_LLM_FLEET_READINESS_TRUTH_LABEL,
     generated_at_iso: typeof generated_at_iso === "string" ? generated_at_iso : "",
     providers,
+    dynamic_candidates: buildDynamicLocalCandidates(probes, env),
     installed_disk_gguf_candidates: Object.freeze(
       [...(provider_probes.disk_gguf_candidates ?? [])].sort(),
     ),
@@ -396,6 +489,7 @@ export function buildLocalLlmFleetReadiness({
 export function buildLocalLlmFleetReadinessFromInventory({
   inventory,
   llamacpp_probe = null,
+  unsloth_probe = null,
   generated_at_iso = "",
   env = {},
 } = {}) {
@@ -405,6 +499,7 @@ export function buildLocalLlmFleetReadinessFromInventory({
       ollama: mapped.ollama,
       lmstudio: mapped.lmstudio,
       llamacpp: llamacpp_probe,
+      unsloth: unsloth_probe,
       disk_gguf_candidates: mapped.disk_gguf_candidates,
     },
     inventory_providers: inventory?.providers ?? null,

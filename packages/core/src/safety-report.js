@@ -192,7 +192,7 @@ export function probeInstallerPackaging(root = repoRoot()) {
       "utf8",
     );
     checks.cli_commands_wired =
-      cliSrc.includes('"setup-check"') && cliSrc.includes('"uninstall"');
+      /^\s*"setup-check"\s*:/m.test(cliSrc) && /^\s*(?:"uninstall"|uninstall)\s*:/m.test(cliSrc);
   } catch {}
 
   const allPass = Object.values(checks).every(Boolean);

@@ -1,0 +1,109 @@
+{
+  "schema": "bizra.dema.capability_correspondence.v1",
+  "why": "Every exotic capability a CLI consent-matrix row declares must name the file that owns the capability and the test that exercises it. This ledger is that naming. It exists because the `mission` row once declared `network` + `external_runtime` for a command whose module contained no runtime URL, no fetch and no http import, and the parity test that was supposed to catch it derived its expectation from the matrix itself. CLAIMS-TO-CODE-CORRESPONDENCE-1A, PR #524 review: the `dashboard` row was corrected from `network` to `local_write` because apps/cli/src/commands/dashboard.js makes no transport call — it writes a temporary HTML file and spawns the OS opener. Its entry was removed rather than pointed at tests/doctor-dashboard-cli.test.js, which exercises `doctor` and never `cmd_dashboard`.",
+  "guarded_classes": [
+    "network",
+    "external_runtime",
+    "key_wallet",
+    "activation"
+  ],
+  "entries": [
+    {
+      "command": "node0",
+      "class": "external_runtime",
+      "owner": "apps/cli/src/commands/observe-gatherer.js",
+      "mechanism": "loopback",
+      "evidence_test": "tests/node0-activation-observe-cli.test.js",
+      "note": "Reached by a dynamic import from apps/cli/src/commands/node0.js — which is why lexical inference over static imports missed it. The gatherer refuses a non-local URL rather than fetching it, so the mechanism token is `loopback`, not `fetch`."
+    },
+    {
+      "command": "node0",
+      "class": "activation",
+      "owner": "apps/cli/src/commands/node0.js",
+      "evidence_test": "tests/node0-activation-chain-preview.test.js",
+      "note": "Activation preview/observe surface; no activation is performed by this command."
+    },
+    {
+      "command": "status",
+      "class": "external_runtime",
+      "owner": "packages/node-adapter/src/gateway-http-adapter.js",
+      "mechanism": "gateway",
+      "evidence_test": "tests/gateway-http-adapter.test.js",
+      "note": "ADR-042 gateway-http path, selected by DEMA_NODE0_ADAPTER=gateway-http plus DEMA_GATEWAY_URL."
+    },
+    {
+      "command": "status:json",
+      "class": "external_runtime",
+      "alias_of": "status",
+      "note": "Alias row: the JSON form of `status` has no command file of its own and inherits status's authority surface."
+    },
+    {
+      "command": "talk",
+      "class": "external_runtime",
+      "owner": "packages/core/src/dema-talk-loop-live.js",
+      "evidence_test": "tests/dema-talk-loop-live.test.js",
+      "note": "Live talk loop over a local model runtime; consent-gated before any provider call."
+    },
+    {
+      "command": "talk",
+      "class": "network",
+      "owner": "apps/cli/src/commands/talk.js",
+      "evidence_test": "tests/dema-talk-loop-preview-cli.test.js"
+    },
+    {
+      "command": "llm-invoke",
+      "class": "external_runtime",
+      "owner": "packages/core/src/llm-adapter.js",
+      "evidence_test": "tests/dema-ask-invoke-consent.test.js",
+      "note": "Model invocation adapter. The transport sits below this module; the declaration is owned here because this is where the command's reach is admitted."
+    },
+    {
+      "command": "llm-invoke",
+      "class": "network",
+      "owner": "packages/core/src/llm-adapter.js",
+      "evidence_test": "tests/llm-adapter.test.js"
+    },
+    {
+      "command": "ask",
+      "class": "external_runtime",
+      "owner": "packages/core/src/llm-adapter.js",
+      "evidence_test": "tests/dema-ask-h3h4.test.js",
+      "note": "Same adapter as llm-invoke; distinct command surface, distinct evidence test."
+    },
+    {
+      "command": "ask",
+      "class": "network",
+      "owner": "apps/cli/src/commands/ask.js",
+      "evidence_test": "tests/dema-ask-h3h4.test.js"
+    },
+    {
+      "command": "mission",
+      "class": "network",
+      "owner": "apps/cli/src/commands/mission-inventory.js",
+      "mechanism": "loopback",
+      "evidence_test": "tests/mission-inventory-cli.test.js",
+      "note": "Mission inventory confines HTTP requests to the local runtime."
+    },
+    {
+      "command": "mission",
+      "class": "external_runtime",
+      "owner": "apps/cli/src/commands/mission-inventory.js",
+      "mechanism": "loopback",
+      "evidence_test": "tests/mission-inventory-cli.test.js",
+      "note": "Only exact interactive consent submits authorization. The adapter reads back the runtime-owned receipt."
+    },
+    {
+      "command": "uninstall",
+      "class": "key_wallet",
+      "owner": "apps/cli/src/commands/uninstall.js",
+      "evidence_test": "tests/setup-uninstall-cli.test.js"
+    },
+    {
+      "command": "authorship",
+      "class": "key_wallet",
+      "owner": "apps/cli/src/commands/authorship.js",
+      "evidence_test": "tests/authorship-key-store.test.js",
+      "note": "Key material is created only behind an exact-consent phrase; the store lives outside the repository."
+    }
+  ]
+}

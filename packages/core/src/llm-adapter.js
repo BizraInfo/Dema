@@ -81,9 +81,11 @@ const ALLOWED_MODEL_FAMILIES = Object.freeze([
   "deepseek-v3",
   "nomic-embed-text",
   "mxbai-embed-large",
-  // Operator-installed (verified via C1.5 scan 2026-05-18 GST)
+  // Operator-installed (verified via C1.5 scan 2026-05-18 GST & P0.1 2026-12-01 GST)
   "qwen3-coder-next", // qwen3-coder-next:q4_K_M (79.7B coding)
   "whiterabbitneo-v3", // whiterabbitneo-v3:7b-q4_K_M (security 7.6B)
+  "bizra-companion", // bizra-companion:latest (9.6GB local companion)
+  "bizra-architect", // bizra-architect:latest (17GB local architect)
 ]);
 
 const REQUIRED_BLOCKED_EFFECTS_PREVIEW = Object.freeze([

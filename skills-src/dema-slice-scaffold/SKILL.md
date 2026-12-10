@@ -83,7 +83,7 @@ suite still passes — three of them fail only under full `npm test`, so they ar
 late and read as unrelated breakage (measured 2026-08-05 on `68b8efd`):
 
 1. `apps/cli/src/index.js` — import + `COMMAND_TABLE` entry.
-2. `apps/cli/src/index.js` — `REGISTERED_COMMANDS_LIST` (the suggester).
+2. `apps/cli/src/registered-commands.js` — `REGISTERED_COMMANDS_LIST` (the suggester).
 3. `apps/cli/src/index.js` — help text. The help extractor parses it.
 4. `packages/core/src/cli-consent-matrix-entries.js` — one `row(...)`, else
    `cli-consent-matrix-check.mjs` fails *missing matrix row*.

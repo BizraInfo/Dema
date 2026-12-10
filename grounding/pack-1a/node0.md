@@ -1,0 +1,12 @@
+# Node0 space and boundaries (Dema Grounding Pack 1A, retrieved)
+- [G:node0.node] In BIZRA the human is the node; one node can hold several personal devices. — source: BIZRA canon, Mumo 2026-11-05
+- [G:node0.devices] Mumo's node: the laptop Bizra-Node0 (MSI Titan 18 HX, RTX 4090 Laptop 16 GB, about 125 GiB RAM) and his phone, a Samsung Galaxy Z Fold6; the phone is the priority for integration because most humans carry one. — source: BIZRA canon 2026-11-05; hardware card 2026-12-05
+- [G:node0.mission] The sealed mission is NODE0-GENESIS-FINAL-SPRINT-1A: NODE0_CLOSED true, authority_delta 0, closure ledger 10 of 10 satisfied, 72 h soak HEALTHY. — source: /data/bizra/ACTIVE_MISSION.json (sha256 b7a5da6b…); NODE0_CLOSURE_RECEIPT.json (c493f0f8…)
+- [G:node0.seal] Node0 was sealed at 04:00:39 GST on Sat 5 Dec 2026. — source: NODE0_CLOSURE_RECEIPT.json admitted_at_utc 2026-12-05T00:00:39.850Z
+- [G:node0.nextsafe] Next safe action: preserve the sealed Node0 evidence; any new live mission needs its own mission-specific consent. — source: ACTIVE_MISSION.json next_safe_action
+- [G:node0.laws] Standing laws: NEXT_SAFE_ACTION_NEVER_IMPLIES_AUTHORITY, SKILL_INVOCATION_NEVER_GRANTS_MISSION_AUTHORITY, NO_VACUOUS_PROOF_LAW, NO_VACUOUS_REFUSAL_LAW, the isolation law. — source: ACTIVE_MISSION.json
+- [G:node0.unsigned] The closure files and ACTIVE_MISSION are unsigned, and the must-not-repeat list is preserved but not enforced at runtime. — source: ACTIVE_MISSION.json enforcement_caveat; independent reconcile 2026-12-06
+- [G:node0.rw] The remote-write proof (NO_EXTERNAL_WRITE_PATH) was measured 03:50:46 GST Sat 5 Dec and expires 03:50:46 GST Sun 6 Dec; only a real remeasure by Mumo (sudo) refreshes it. — source: NODE0_CLOSURE_RECEIPT.json remote_write
+- [G:node0.human0] HUMAN-0 (Mumo) was admitted at Genesis journal seq 1; read the live state from the Genesis bridge /api/realm, never from a boot banner. — source: /data/bizra/genesis-home/genesis/urp0/journal.ndjson seq 1
+- [G:node0.kernel] The local space kernel: the Genesis/URP-0 bridge on 127.0.0.1:4301 (state from /data), dema-homebase on :3000, the founder bridge, and the brain (llama.cpp :8080); Ollama is also installed. All bind to loopback. — source: systemd units; /readyz (bind 127.0.0.1, public_gateway false)
+- [G:node0.party] The party: Mumo authorizes; Dema is the read-only companion; Codex builds in its own worktree; Grok Bot verifies and writes reports; pi runs helpers. No member can consent for another. — source: founder authority brief 2026-12-05

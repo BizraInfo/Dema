@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { REGISTERED_COMMANDS_LIST } from "../apps/cli/src/index.js";
+import { REGISTERED_COMMANDS_LIST } from "../apps/cli/src/registered-commands.js";
 
 // Documented legacy allowlists per ADR-012.
 // Adding to these lists requires a scoped GO and ADR-012 update.

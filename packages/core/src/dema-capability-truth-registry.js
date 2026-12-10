@@ -117,6 +117,8 @@ export const REQUIRED_CAPABILITY_IDS = Object.freeze([
   "NODE0_SSE_REALM_COMPOSITION_1A",
   "BIZRA_PROMPT_COMPILER_0A",
   "DEMA_TRACE_DIAGNOSTIC_CONTRACT_1A",
+  "DEMA_SNR_SCORER_1A",
+  "DEMA_GATE_SLO_1A",
 ]);
 
 const REQUIRED_BLOCKED_LIVE_SURFACES = Object.freeze([
@@ -3088,7 +3090,65 @@ function defaultCapabilityRows() {
         "unattended runtime",
       ],
     }),
-              ]);
+    capability({
+      capability_id: "DEMA_SNR_SCORER_1A",
+      truth_label: "DEMA_SNR_SCORER_MEASURED_REPO",
+      summary:
+        "Pure deterministic SNR amplification priority scorer (SNR x evidence x impact x reusability / risk with exponential staleness decay) and fail-closed evidence refusal.",
+      evidence: evidence({
+        source_paths: ["packages/core/src/dema-snr-scorer.js"],
+        test_paths: ["tests/dema-snr-scorer.test.js"],
+        review_gate_paths: [
+          "scripts/review/dema-snr-scorer-check.mjs",
+        ],
+        receipt_paths: ["docs/receipts/DEMA_SNR_SCORER_1A.md"],
+        documentation_paths: [
+          "docs/02-architecture/DEMA_SNR_SCORER_v0_1.md",
+          "docs/TESTING.md",
+        ],
+      }),
+      blocked_promotion_rule:
+        "May not claim live execution, operator mutation, daemon runtime, network use, token, wallet, or federation outside registered sandbox preview.",
+      what_this_proves:
+        "planDemaSnrScorer fails closed without exact GO consent or when any candidate lacks non-empty evidence_refs, has duplicate id, or has out-of-range snr/evidence_confidence/human_impact/reusability/risk/age_hours. buildDemaSnrScorerPayload deterministically computes raw_priority = (snr * evidence_confidence * human_impact * reusability) / risk and decayed_priority = raw_priority * exp(-age_hours / tau_hours) (default tau_hours = 24), ranks candidates by decayed_priority, records stale_demoted_ids, and binds the whole body under sha256CanonicalJsonV1. verifyDemaSnrScorer re-derives the full payload from input and rejects both stale-hash edits and derived-field forge+recompute tampering (body_rederivation_mismatch). 10 tests + review gate green; boundary all-false.",
+      what_this_does_not_prove:
+        "It does not prove operator execution, daemon runtime, network use, wallet access, or live federation.",
+      forbidden_claims: [
+        "live execution",
+        "operator mutation",
+        "unattended runtime",
+      ],
+    }),
+    capability({
+      capability_id: "DEMA_GATE_SLO_1A",
+      truth_label: "DEMA_GATE_SLO_MEASURED_REPO",
+      summary:
+        "Pure deterministic SRE/DORA gate SLO and coverage error-budget margin evaluator over measured gate receipts with zero fabricated vendor thresholds.",
+      evidence: evidence({
+        source_paths: ["packages/core/src/dema-gate-slo.js"],
+        test_paths: ["tests/dema-gate-slo.test.js"],
+        review_gate_paths: [
+          "scripts/review/dema-gate-slo-check.mjs",
+        ],
+        receipt_paths: ["docs/receipts/DEMA_GATE_SLO_1A.md"],
+        documentation_paths: [
+          "docs/02-architecture/DEMA_GATE_SLO_v0_1.md",
+          "docs/TESTING.md",
+        ],
+      }),
+      blocked_promotion_rule:
+        "May not claim live execution, operator mutation, daemon runtime, network use, token, wallet, or federation outside registered sandbox preview.",
+      what_this_proves:
+        "planDemaGateSlo fails closed without exact GO consent or when coverage percentages or gate run records are missing or out of range. buildDemaGateSloPayload deterministically computes mean_lead_time_seconds, change_failure_rate, staleness_sla_compliance, and coverage_error_budget_margin against the repository floors (lines 95, branches 84, functions 95) with zero fabricated vendor thresholds, and binds the payload under sha256CanonicalJsonV1. verifyDemaGateSlo re-derives the full payload from input and rejects both stale-hash edits and derived-field forge+recompute tampering (body_rederivation_mismatch). 5 tests + review gate green; boundary all-false.",
+      what_this_does_not_prove:
+        "It does not prove operator execution, daemon runtime, network use, wallet access, or live federation.",
+      forbidden_claims: [
+        "live execution",
+        "operator mutation",
+        "unattended runtime",
+      ],
+    }),
+  ]);
 }
 
 function blockedLiveSurfaces() {

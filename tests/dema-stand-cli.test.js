@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { parseGateLogContent } from "../apps/cli/src/commands/stand.js";
+
 const execFileAsync = promisify(execFile);
 const CLI = fileURLToPath(new URL("../bin/dema", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -125,6 +127,67 @@ test("dema stand chain verifies a real written receipt as day 1 of 7", async () 
   assert.equal(payload.progress, "1/7");
   assert.equal(payload.chain.drain_series[0].drain, "less");
   assert.equal(payload.day_report, null);
+});
+
+test("parseGateLogContent fails closed on all 4 external negative controls + honors explicit failure", () => {
+  // 1. Log from unrelated source tree (head mismatch or clean log on dirty tree)
+  const wrongHead = parseGateLogContent(
+    "[G8 PROVENANCE] git_head=11111111 dirty_files=0 tree_clean=true\n# tests 10\n# fail 0\n",
+    "test",
+    { current_git: { head: "8f7e84f9", dirty_files: 0 } },
+  );
+  assert.equal(wrongHead.status, "missing");
+  assert.equal(wrongHead.provenance_status, "mismatch");
+
+  const cleanLogDirtyTree = parseGateLogContent(
+    "[G8 PROVENANCE] git_head=8f7e84f9 dirty_files=0 tree_clean=true\n[G8 GATE] Clean run: 0 failures, 0 not-ok lines. Exit 0.\n",
+    "check",
+    { current_git: { head: "8f7e84f9", dirty_files: 192 } },
+  );
+  assert.equal(cleanLogDirtyTree.status, "missing");
+  assert.equal(cleanLogDirtyTree.provenance_status, "mismatch");
+
+  // 2. Successful early phase followed by later failure
+  const earlyPassLateFail = parseGateLogContent(
+    "[G8 GATE] Clean run: 0 failures, 0 not-ok lines. Exit 0.\n[G8 NON-TAP EXIT] gate 150: npm run coverage exited 1; failing closed.\n",
+    "check",
+  );
+  assert.equal(earlyPassLateFail.status, "fail");
+
+  // 3. Missing aggregate completion
+  const incompleteCheck = parseGateLogContent(
+    "> node scripts/review/env-hygiene-check.mjs --strict\nok 1 - hygiene\n",
+    "check",
+  );
+  assert.equal(incompleteCheck.status, "missing");
+
+  // 4. Zero tests, zero failures (Empty != pass)
+  const zeroTests = parseGateLogContent(
+    "# tests 0\n# pass 0\n# fail 0\n",
+    "test",
+  );
+  assert.equal(zeroTests.status, "missing");
+  assert.equal(zeroTests.tests_total, 0);
+
+  // 5. Explicit test failures -> fail
+  const explicitFail = parseGateLogContent(
+    "# tests 10\n# pass 9\n# fail 1\n",
+    "test",
+  );
+  assert.equal(explicitFail.status, "fail");
+
+  // Additional edge branches: empty content, dirty_files provenance without tree_clean, incomplete test log
+  assert.equal(parseGateLogContent("", "test").status, "missing");
+  const dirtyCountProv = parseGateLogContent(
+    "[G8 PROVENANCE] git_head=8f7e84f9 dirty_files=0\n# tests 5\n# fail 0\n",
+    "test",
+    { current_git: { head: "8f7e84f9", dirty_files: 0 } },
+  );
+  assert.equal(dirtyCountProv.status, "pass");
+  assert.equal(dirtyCountProv.provenance_status, "verified");
+
+  const truncatedTest = parseGateLogContent("TAP version 13\nnot ok 1 - boom\n", "test");
+  assert.equal(truncatedTest.status, "fail");
 });
 
 test("dema stand chain fails closed when a stored receipt is tampered", async () => {

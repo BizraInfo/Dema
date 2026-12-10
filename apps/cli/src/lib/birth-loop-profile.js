@@ -23,8 +23,12 @@ export async function readProfileState(home = defaultDemaHome()) {
 }
 
 /** @returns {Promise<{ node_state: string, birth_loop: object }>} */
-export async function loadBirthLoopFace(home = defaultDemaHome()) {
-  const { profile = null, profileError = null } = await readProfileState(home);
+export async function loadBirthLoopFace(
+  home = defaultDemaHome(),
+  profileState = undefined,
+) {
+  const { profile = null, profileError = null } =
+    profileState ?? (await readProfileState(home));
   const birth_loop = buildDemaBirthLoop({ profile, profileError });
   return { node_state: birth_loop.node_state, birth_loop };
 }

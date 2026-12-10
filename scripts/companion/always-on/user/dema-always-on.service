@@ -1,0 +1,26 @@
+# DEMA always-on presence (user unit). Read-only, zero authority: it never executes a GO,
+# never calls admit/authorize/remeasure, never uses sudo. It waits for /data, the Genesis
+# bridge /readyz and llama /health itself, because a user manager cannot order on the
+# system data.mount unit.
+[Unit]
+Description=DEMA always-on presence (read-only companion that wakes with Node0)
+Documentation=file://%h/bizra-worktrees/dema-companion-voice-ux-1a/docs/design/DEMA_ALWAYS_ON_1A.md
+After=default.target bizra-urp-genesis-dema-bridge.service llama-gemma4-12b.service
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+Environment=DEMA_PRESENCE_SPEAK=0
+Environment=DEMA_PRESENCE_WAIT_SECONDS=900
+ExecStart=@NODE@ @DEMA_ROOT@/scripts/companion/dema-always-on.mjs
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.dema
+ReadOnlyPaths=/data
+
+[Install]
+WantedBy=default.target

@@ -10,6 +10,7 @@ import {
   resumeSeason,
   continueSeason,
   listSeasons,
+  selectSeason,
 } from "../../../../packages/receipts/src/season-state-store.js";
 import { wantsJson } from "../../../../packages/core/src/output-mode.js";
 import { readFileSync } from "node:fs";
@@ -47,6 +48,8 @@ async function pickSeason(argv, demaHome) {
   const explicit = argValue(argv, "--season");
   if (explicit) return { ok: true, seasonId: explicit };
   const listed = await listSeasons({ demaHome });
+  if (!listed.ok) return listed;
+  if (listed.selected_season_id) return { ok: true, seasonId: listed.selected_season_id };
   if (listed.season_ids.length === 1) return { ok: true, seasonId: listed.season_ids[0] };
   if (listed.season_ids.length === 0) return { ok: true, seasonId: null, none: true };
   return { ok: false, reason: "season_ambiguous", season_ids: listed.season_ids };
@@ -84,6 +87,15 @@ export async function cmd_season(ctx) {
     return result.ok ? result : { ...result, refused: true };
   };
 
+  if (sub === "select") {
+    const result = await selectSeason({ demaHome, seasonId: argValue(argv, "--season") });
+    if (!json) {
+      if (result.ok) console.log(`Current Season selected: ${result.season_id}\nSelection only · consent granted: false.`);
+      else console.error(`season select refused: ${result.reason}`);
+    }
+    return emit(result);
+  }
+
   if (sub === "save") {
     let input;
     try {
@@ -112,7 +124,7 @@ export async function cmd_season(ctx) {
   if (sub === "continue") {
     const picked = await pickSeason(argv, demaHome);
     if (!picked.ok) {
-      if (!json) console.error("season continue refused: " + picked.reason + " (" + picked.season_ids.join(", ") + ")");
+      if (!json) console.error("season continue refused: " + picked.reason + " (" + (picked.season_ids ?? []).join(", ") + ")");
       return emit({ ok: false, outcome: "REFUSED", reason: picked.reason, season_ids: picked.season_ids });
     }
     if (picked.none) {
@@ -137,7 +149,7 @@ export async function cmd_season(ctx) {
   if (sub === "status" || sub === "resume") {
     const picked = await pickSeason(argv, demaHome);
     if (!picked.ok) {
-      if (!json) console.error(`season ${sub} refused: ${picked.reason} (${picked.season_ids.join(", ")})`);
+      if (!json) console.error(`season ${sub} refused: ${picked.reason} (${(picked.season_ids ?? []).join(", ")})`);
       return emit({ ok: false, outcome: "REFUSED", reason: picked.reason, season_ids: picked.season_ids });
     }
     if (picked.none) {
@@ -190,11 +202,11 @@ export async function cmd_season(ctx) {
 
   const usage = {
     ok: false, outcome: "REFUSED", reason: "unknown_subcommand",
-    subcommands: ["save", "continue", "status", "resume"],
+    subcommands: ["save", "continue", "status", "resume", "select"],
   };
   if (json) console.log(JSON.stringify(usage, null, 2));
   else {
-    console.error("Usage: dema season save|continue|status|resume [--json]");
+    console.error("Usage: dema season save|continue|status|resume|select [--json]");
     console.error("  dema season save --season <id> --mission <id> --phase <PHASE> --next <ACTION> \\");
     console.error("       --repo-commit <sha40> --repo-tree <sha40> [--step <s>]... [--must-not-repeat <s>]... \\");
     console.error("       [--pending-consent none|<phrase>::<scope>]... [--from <state.json>] [--dema-home <path>]");

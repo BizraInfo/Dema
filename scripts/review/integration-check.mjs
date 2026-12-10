@@ -153,9 +153,9 @@ export async function buildIntegrationCheckReport({
   );
 
   let helpCommands = [];
-  const cliSource = readIfPresent(root, CLI_PATH);
-  if (cliSource) {
-    helpCommands = extractHelpCommands(cliSource);
+  const helpSource = readIfPresent(root, "apps/cli/src/help-text.js") ?? readIfPresent(root, CLI_PATH);
+  if (helpSource) {
+    helpCommands = extractHelpCommands(helpSource);
     checks.push(
       makeCheck("help_commands_discovered", helpCommands.length > 0, {
         count: helpCommands.length,

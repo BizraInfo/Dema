@@ -25,9 +25,10 @@ test("live parity report passes on current matrix + registry", () => {
     JSON.stringify(report.findings, null, 2),
   );
   assert.equal(verifyConsentBridgeParityReport(report).ok, true);
-  // 7 = node0 · status · talk · llm-invoke · ask · task · models.
-  // Bump deliberately when an external_runtime command lands — never to chase red.
-  assert.equal(report.external_runtime_command_count, 7);
+  // Mission inventory has a governed loopback client. Return has no runtime transport.
+  assert.deepEqual([...report.external_runtime_commands].sort(), [
+    "ask", "llm-invoke", "mission", "node0", "status", "status:json", "talk",
+  ]);
 });
 
 test("fails when external_runtime command drops bridge reference", () => {

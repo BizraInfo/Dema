@@ -1,0 +1,9 @@
+# Supply-chain hygiene for SHA-pinned GitHub Actions workflows.
+# Root repository maintains a zero-npm-dependency posture.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

@@ -111,10 +111,10 @@ test("AIC-03: the pre-fix signature is gone — a bare '--invoke' can no longer 
   assert.doesNotMatch(stdout, /llama3\.2/, "CLI must not select a model the human never named");
 });
 
-test("AIC-04: NEGATIVE CONTROL — the extractive path is untouched and still reads the corpus", async () => {
+test("AIC-04: NEGATIVE CONTROL — extractive Ask still reads the corpus without invoke consent", async () => {
   const [scope, home] = [await makeScope(), await makeHome()];
   const { stdout, exitCode } = await runCli(
-    ["ask", "what is this", "--scope", scope, "--consent", ASK_CONSENT],
+    ["ask", `What does the source say about ${CANARY}?`, "--scope", scope, "--consent", ASK_CONSENT],
     { env: { DEMA_HOME: home } },
   );
   // Proves the refusals above are specific to --invoke, not a blanket break.

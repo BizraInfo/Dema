@@ -76,6 +76,15 @@ export const STATE_FIELDS = Object.freeze([
 ]);
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export const SEASON_SELECTION_SCHEMA = "bizra.dema.node0_season_selection.v0.1";
+// A selection locates an existing history; it carries no mission state or consent.
+export function isValidSeasonSelection(selection) {
+  return selection !== null && typeof selection === "object" && !Array.isArray(selection) &&
+    Object.keys(selection).length === 2 &&
+    selection.schema === SEASON_SELECTION_SCHEMA &&
+    typeof selection.season_id === "string" && ID_RE.test(selection.season_id);
+}
+
 const SHA40_RE = /^[0-9a-f]{40}$/;
 const TAGGED_SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
@@ -206,6 +215,11 @@ export function validateSeasonStateInput(input, { requireSequence = false } = {}
   for (const f of ["mission_contract_hash", "last_receipt_hash"]) {
     const v = input[f];
     if (v !== null && v !== undefined && !TAGGED_SHA256_RE.test(String(v))) push(`${f}_malformed`);
+  }
+
+  if (input.saved_ask_hash !== undefined &&
+      (typeof input.saved_ask_hash !== "string" || !TAGGED_SHA256_RE.test(input.saved_ask_hash))) {
+    push("saved_ask_hash_malformed");
   }
 
   const seqProvided = input.state_sequence !== undefined;
@@ -345,6 +359,7 @@ export function semanticStateBody(state) {
   if (state.pending_effect !== undefined && state.pending_effect !== null) {
     body.pending_effect = state.pending_effect;
   }
+  if (state.saved_ask_hash !== undefined) body.saved_ask_hash = state.saved_ask_hash;
   return body;
 }
 
@@ -399,6 +414,8 @@ export function buildSeasonState(input) {
       effect_kind: input.pending_effect.effect_kind,
     });
   }
+
+  if (input.saved_ask_hash !== undefined) body.saved_ask_hash = input.saved_ask_hash;
 
   let state_hash;
   try {
@@ -548,10 +565,10 @@ export function verifySeasonState(state) {
   }
   // An alien or missing field changes what the file MEANS even when the covered
   // subset still hashes correctly, so the field set is part of the contract.
-  // `pending_effect` is the one optional field: allowed when present, required
+  // Optional fields are allowed when present and required
   // to be absent-or-exact. Everything else stays a closed set, so an alien key
   // is still a contract violation rather than silently-ignored data.
-  const present = Object.keys(state).filter((k) => k !== "pending_effect").sort();
+  const present = Object.keys(state).filter((k) => k !== "pending_effect" && k !== "saved_ask_hash").sort();
   const expected = [...STATE_FIELDS].sort();
   if (present.length !== expected.length || present.some((k, i) => k !== expected[i])) {
     return Object.freeze({ ok: false, reason: "state_fields_unexpected" });
@@ -852,6 +869,7 @@ export function projectContinuation(state) {
     pending_consent: state.pending_consent,
     consent_granted: false,
     last_receipt_hash: state.last_receipt_hash,
+    ...(state.saved_ask_hash ? { saved_ask_hash: state.saved_ask_hash } : {}),
     repository_commit: state.repository_commit,
     repository_tree: state.repository_tree,
     state_sequence: state.state_sequence,

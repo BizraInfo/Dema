@@ -427,13 +427,21 @@ for (const [name, fetchImpl] of [
   });
 }
 
-test("LM Studio preserves Grok's empty and CR/LF bearer validation", async () => {
-  for (const key of ["", "   ", "test\nkey", "test\rkey"]) {
+test("blank LM Studio key is absent, while CR/LF credentials fail closed before fetch", async () => {
+  for (const key of ["", "   "]) {
     const fetchImpl = mockFetch(OPENAI_BODY);
     const result = await invokeDemaTalkLive({ provider: "lmstudio", model: "qwen2.5", prompt: "hello",
       consentPhrase: consentFor("lmstudio"), env: { LMSTUDIO_KEY: key }, fetchImpl });
     assert.equal(result.invocation_status, "completed");
     assert.equal(fetchImpl.calls[0].opts.headers.Authorization, undefined);
+  }
+  for (const key of ["test\nkey", "test\rkey"]) {
+    const fetchImpl = mockFetch(OPENAI_BODY);
+    const result = await invokeDemaTalkLive({ provider: "lmstudio", model: "qwen2.5", prompt: "hello",
+      consentPhrase: consentFor("lmstudio"), env: { LMSTUDIO_KEY: key }, fetchImpl });
+    assert.equal(result.invocation_status, "refused");
+    assert.equal(result.reason_code, "invalid_provider_credential");
+    assert.equal(fetchImpl.calls.length, 0);
   }
 });
 
@@ -491,4 +499,20 @@ test("response body read stays within the invocation timeout", async () => {
   assert.equal(result.boundary.network_used, true);
   assert.equal(result.boundary.model_invocation_performed, false);
   assert.equal(buildTalkRuntimeReceipt({ result }).invocation_status, "failed");
+});
+
+test("nested ECONNREFUSED from fetch is a pre-effect route refusal", async () => {
+  const error = new TypeError("fetch failed");
+  error.cause = Object.assign(new Error("connect refused"), { code: "ECONNREFUSED" });
+  const result = await invokeDemaTalkLive({
+    provider: "llamacpp",
+    model: "qwen2.5",
+    prompt: "hello",
+    consentPhrase: consentFor("llamacpp"),
+    env: TEST_KEYS,
+    fetchImpl: async () => { throw error; },
+  });
+  assert.equal(result.failure_class, "PRE_EFFECT_ROUTE_REJECTED");
+  assert.equal(result.reason_code, "provider_unreachable");
+  assert.equal(result.http_status, null);
 });

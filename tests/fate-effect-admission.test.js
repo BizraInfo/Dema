@@ -38,6 +38,7 @@ function proposal(overrides = {}) {
       situation_commitment: situation,
       target_scope: targets,
       status: "CURRENT",
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
       test_only: true,
       authority_delta: 0,
     },
@@ -200,4 +201,22 @@ test("the public composition wrapper forwards FATE admission before mutation", (
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("FATE requires expiry and rechecks with verifier time rather than the proposal clock", () => {
+  const live = proposal();
+  live.human_grant = { ...live.human_grant, grant_ref: "CURRENT-TURN:fixture",
+    attested_by: "MUMU", test_only: false, expires_at: "2030-01-01T00:00:00.000Z",
+    evaluated_at: "2000-01-01T00:00:00.000Z" };
+  const before = Date.parse("2029-12-31T23:59:59.000Z");
+  const after = Date.parse(live.human_grant.expires_at);
+  const missing = { ...live, human_grant: { ...live.human_grant, expires_at: undefined } };
+  assert.equal(evaluateEffectAdmission(missing, { nowMs: before }).status, "REFUSED");
+  const admission = evaluateEffectAdmission(live, { nowMs: before });
+  assert.equal(admission.status, "ADMITTED");
+  assert.equal(validateEffectAdmissionForExecution({ admission, proposal: live }, { nowMs: before }).ok, true);
+  assert.equal(validateEffectAdmissionForExecution({ admission, proposal: live }, { nowMs: after }).ok, false);
+  assert.equal(evaluateEffectAdmission(live, { nowMs: after }).status, "REFUSED");
+  const extended = { ...live, human_grant: { ...live.human_grant, expires_at: "2030-01-02T00:00:00.000Z" } };
+  assert.equal(validateEffectAdmissionForExecution({ admission, proposal: extended }, { nowMs: before }).ok, false);
 });

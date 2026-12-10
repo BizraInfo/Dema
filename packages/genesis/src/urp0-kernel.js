@@ -13,7 +13,14 @@
 // kernel folds observations into counters and never inlines per-entry lists.
 
 import { CANONICAL_JSON_V1_ALGORITHM, MAX_ARRAY_LENGTH } from "../../canon/src/canonical-json-v1.js";
-import { sha256CanonicalJsonV1 } from "../../canon/src/sha256-canonical-json-v1.js";
+import { sha256CanonicalJsonV1, verifyCanonicalJsonHashV1 } from "../../canon/src/sha256-canonical-json-v1.js";
+import { normalizeMissionLeasePlan, checkMissionLeaseGrant, evaluateMissionLeaseStep, MISSION_LEASE_SCHEMA, MISSION_LEASE_POLICY } from "../../core/src/autopilot-lease-precedence.js";
+
+export const URP0_MISSION_LEASE_EVENTS = Object.freeze([
+  "MISSION_LEASE_GRANTED", "MISSION_LEASE_REVOKED", "MISSION_PERMIT_ISSUED",
+  "MISSION_PERMIT_DISPATCHED", "MISSION_PERMIT_SETTLED", "MISSION_STEP_SKIPPED",
+]);
+
 
 export const URP0_KERNEL_SCHEMA = "bizra.genesis.urp0_kernel.v0.1";
 export const URP0_TRUTH_LABEL = "LOCAL_CANDIDATE";
@@ -145,7 +152,12 @@ function freezeMap(map) {
 }
 
 function freezeState(state) {
+  const missionLeases = state.mission_leases && Object.freeze(Object.fromEntries(
+    Object.entries(state.mission_leases).map(([id, lease]) =>
+      [id, Object.freeze({ ...lease, permits: freezeMap(lease.permits) })]),
+  ));
   return Object.freeze({
+    ...(missionLeases ? { mission_leases: missionLeases } : {}),
     ...(state.system_plane ? { system_plane: Object.freeze({ ...state.system_plane }) } : {}),
     urp_id: state.urp_id,
     urp_state: state.urp_state,
@@ -200,7 +212,7 @@ export function reduceUrp0Events(events) {
     // a null position so the diagnostic envelope stays canonicalizable.
     if (!Number.isInteger(seq)) return halt("seq_not_integer", null, applied);
     if (seq !== expectedSeq) return halt("seq_not_contiguous", seq, applied);
-    if (!URP0_EVENT_KINDS.includes(kind)) return halt("kind_unknown", seq, applied);
+    if (!URP0_EVENT_KINDS.includes(kind) && !URP0_MISSION_LEASE_EVENTS.includes(kind)) return halt("kind_unknown", seq, applied);
     if (!payload || typeof payload !== "object") return halt("payload_not_object", seq, applied);
     if (prev_event !== state.head.event_id) return halt("prev_event_mismatch", seq, applied);
 
@@ -238,7 +250,209 @@ export function reduceUrp0Events(events) {
 // One transition per lifecycle step. Returns a block code, or null on success.
 // Every step positively proves its precondition — absence of a block is never
 // validation.
+// Use the same canonical byte owner as journal and consent-context commitments.
+export function buildMissionLeaseCard(plan) {
+  const body = normalizeMissionLeasePlan(plan);
+  if (!body) return null;
+  const lease_id = sha256CanonicalJsonV1({ schema: MISSION_LEASE_SCHEMA, policy: MISSION_LEASE_POLICY, body });
+  return Object.freeze({ schema: MISSION_LEASE_SCHEMA, policy: MISSION_LEASE_POLICY, body, lease_id,
+    required_phrase: body.authorization_phrase ?? `GO: authorize mission ${body.mission_id} under ${lease_id}`,
+    authority_delta: 0 });
+}
+
+export const MISSION_LEASE_PREVIEW_SCHEMA = "bizra.genesis.mission_lease_preview.v1";
+const MISSION_LEASE_PREVIEW_HEAD_KEYS = ["state_root_path", "seq", "event_id", "state_root"];
+const MISSION_LEASE_PREVIEW_SOURCE_KEYS = ["campaign_id", "source_revision", "candidate_patch_sha256", "campaign_artifacts_dir"];
+const MISSION_LEASE_PREVIEW_KEYS = ["schema", "preview_only", "policy", "body", "lease_id", "required_phrase",
+  "expected_journal", "created_at", "source_binding", "preview_commitment"];
+
+function hasExactKeys(value, expected) {
+  return value && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length === expected.length && expected.every((key) => Object.hasOwn(value, key));
+}
+
+function validPreviewIso(value) {
+  const ms = Date.parse(value);
+  return typeof value === "string" && Number.isFinite(ms) && new Date(ms).toISOString() === value;
+}
+
+function missionLeasePreviewCommitmentInput(preview) {
+  const { preview_commitment: _ignored, ...input } = preview;
+  return input;
+}
+
+function validPreviewJournal(value) {
+  return hasExactKeys(value, MISSION_LEASE_PREVIEW_HEAD_KEYS) && typeof value.state_root_path === "string"
+    && value.state_root_path.startsWith("/") && Number.isSafeInteger(value.seq) && value.seq >= 1
+    && typeof value.event_id === "string" && leaseHash.test(value.event_id)
+    && typeof value.state_root === "string" && leaseHash.test(value.state_root);
+}
+
+function validPreviewSource(value) {
+  return value === null || (hasExactKeys(value, MISSION_LEASE_PREVIEW_SOURCE_KEYS)
+    && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.campaign_id)
+    && /^[0-9a-f]{40}$/.test(value.source_revision)
+    && /^[0-9a-f]{64}$/.test(value.candidate_patch_sha256)
+    && typeof value.campaign_artifacts_dir === "string" && value.campaign_artifacts_dir.startsWith("/")
+    && !/[\\\x00-\x1f]/.test(value.campaign_artifacts_dir)
+    && value.campaign_artifacts_dir.split("/").slice(1).every((part) => part && part !== "." && part !== ".."));
+}
+
+export function buildMissionLeasePreview(plan, {
+  expectedJournal, sourceBinding = null, createdAt = new Date().toISOString(), nowMs = Date.now(),
+} = {}) {
+  const card = buildMissionLeaseCard(plan);
+  if (!card || !validPreviewJournal(expectedJournal) || !validPreviewSource(sourceBinding)
+      || !validPreviewIso(createdAt) || Date.parse(createdAt) > nowMs
+      || checkMissionLeaseGrant(card, card.required_phrase, nowMs)) return null;
+  const preview = {
+    schema: MISSION_LEASE_PREVIEW_SCHEMA,
+    preview_only: true,
+    policy: MISSION_LEASE_POLICY,
+    body: card.body,
+    lease_id: card.lease_id,
+    required_phrase: card.required_phrase,
+    expected_journal: { ...expectedJournal },
+    created_at: createdAt,
+    source_binding: sourceBinding ? { ...sourceBinding } : null,
+  };
+  return Object.freeze({ ...preview, preview_commitment: sha256CanonicalJsonV1(preview) });
+}
+
+export function verifyMissionLeasePreview(preview, { nowMs = Date.now() } = {}) {
+  if (!hasExactKeys(preview, MISSION_LEASE_PREVIEW_KEYS) || preview.schema !== MISSION_LEASE_PREVIEW_SCHEMA
+      || preview.preview_only !== true || preview.policy !== MISSION_LEASE_POLICY
+      || !validPreviewJournal(preview.expected_journal) || !validPreviewSource(preview.source_binding)
+      || !validPreviewIso(preview.created_at) || Date.parse(preview.created_at) > nowMs
+      || typeof preview.preview_commitment !== "string" || !leaseHash.test(preview.preview_commitment)) {
+    return { ok: false, blocked_by: ["mission_lease_preview_invalid"] };
+  }
+  let card;
+  try {
+    card = buildMissionLeaseCard(preview.body);
+    if (!card || card.lease_id !== preview.lease_id || card.required_phrase !== preview.required_phrase
+        || checkMissionLeaseGrant(card, preview.required_phrase, nowMs)) {
+      return { ok: false, blocked_by: ["mission_lease_preview_expired_or_body_mismatch"] };
+    }
+    const verified = verifyCanonicalJsonHashV1(missionLeasePreviewCommitmentInput(preview), preview.preview_commitment);
+    if (!verified.ok) return { ok: false, blocked_by: ["mission_lease_preview_commitment_mismatch"] };
+    return { ok: true, blocked_by: [], card, preview };
+  } catch {
+    return { ok: false, blocked_by: ["mission_lease_preview_commitment_mismatch"] };
+  }
+}
+
+const leaseHash = /^sha256:[0-9a-f]{64}$/;
+
+export function matchesDelegatedInventory(state, binding, operation) {
+  const lease = state?.mission_leases?.[binding?.lease_id];
+  if (!lease || lease.body.mission_id !== operation.mission_id) return false;
+  const step = lease.body.steps.find(({ id }) => id === binding.step_id);
+  const permit = lease.permits[binding.step_id];
+  return Boolean(step?.role === "DEMA" && step.path === operation.path
+    && step.contract_hash === operation.contract_hash && permit?.permit_id === binding.permit_id
+    && permit.status === "OUTCOME_UNCERTAIN" && permit.dispatch_at === operation.dispatched_at
+    && operation.attempt_id === permit.permit_id
+    && (!lease.revoked_at || lease.revoked_at > permit.dispatch_at));
+}
+
+function applyMissionLeaseEvent(state, kind, payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "mission_lease_event_invalid";
+  const { lease_id, step_id, checked_at, permit_id } = payload;
+  const at = typeof checked_at === "string" ? Date.parse(checked_at) : NaN;
+  if (!Number.isFinite(at) || new Date(at).toISOString() !== checked_at) return "mission_verifier_time_invalid";
+  if (typeof lease_id !== "string" || !leaseHash.test(lease_id)) return "mission_lease_id_invalid";
+
+  if (kind === "MISSION_LEASE_GRANTED") {
+    if (!state.human || !state.resource_offer) return "mission_lease_owner_unbound";
+    const card = buildMissionLeaseCard(payload.plan);
+    if (!card || card.lease_id !== lease_id) return "mission_lease_digest_mismatch";
+    const refused = checkMissionLeaseGrant(card, payload.exact_consent, at);
+    if (refused) return refused;
+    state.mission_leases ??= Object.create(null);
+    if (state.mission_leases[lease_id]) return "mission_lease_already_recorded";
+    state.mission_leases[lease_id] = {
+      body: card.body, policy: card.policy, granted_at: checked_at, revoked_at: null,
+      model_calls_reserved: 0, permits: Object.create(null), skipped_steps: Object.create(null),
+    };
+    return null;
+  }
+
+  const lease = state.mission_leases?.[lease_id];
+  if (!lease || at < Date.parse(lease.granted_at)) return "mission_lease_unknown_or_clock_regressed";
+  if (kind === "MISSION_LEASE_REVOKED") {
+    if (payload.exact_consent !== `GO: revoke mission lease ${lease_id}` || lease.revoked_at) {
+      return "mission_lease_revocation_not_admitted";
+    }
+    lease.revoked_at = checked_at;
+    return null;
+  }
+  if (typeof step_id !== "string") return "mission_step_out_of_scope";
+  const stepIndex = lease.body.steps.findIndex(({ id }) => id === step_id);
+  if (stepIndex === -1) return "mission_step_out_of_scope";
+  const step = lease.body.steps[stepIndex];
+  const permit = lease.permits[step_id];
+
+  if (kind === "MISSION_STEP_SKIPPED") {
+    const reason = evaluateMissionLeaseStep(lease, step_id, at);
+    if (reason) return reason;
+    const prior = lease.body.steps.slice(0, stepIndex).find(({ id }) =>
+      id === payload.satisfied_by_step_id);
+    const priorPermit = prior && lease.permits[prior.id];
+    if (step.role !== "PAT" || step.route_group === undefined || permit || lease.skipped_steps?.[step_id]
+        || payload.reason_code !== "preferred_route_completed"
+        || prior?.role !== "PAT" || prior.route_group !== step.route_group
+        || priorPermit?.status !== "SETTLED" || priorPermit.outcome !== "COMPLETION_VERIFIED"
+        || priorPermit.result_hash !== payload.satisfied_result_hash
+        || !lease.body.steps.slice(0, stepIndex).every(({ id }) =>
+          lease.permits[id]?.status === "SETTLED" || Boolean(lease.skipped_steps?.[id]))) {
+      return "mission_step_skip_not_admitted";
+    }
+    lease.skipped_steps[step_id] = { reason_code: payload.reason_code,
+      satisfied_by_step_id: prior.id, satisfied_result_hash: priorPermit.result_hash, skipped_at: checked_at };
+    return null;
+  }
+
+  if (kind === "MISSION_PERMIT_ISSUED") {
+    if (permit || lease.skipped_steps?.[step_id]) return "mission_permit_already_issued";
+    const reason = evaluateMissionLeaseStep(lease, step_id, at, { reserve: true });
+    if (reason) return reason;
+    lease.permits[step_id] = {
+      permit_id: sha256CanonicalJsonV1({ lease_id, step_id }),
+      status: "ISSUED", issued_at: checked_at, dispatch_at: null, result_hash: null,
+    };
+    if (step.role === "PAT") lease.model_calls_reserved++;
+    return null;
+  }
+  if (!permit || permit.permit_id !== permit_id || at < Date.parse(permit.issued_at)) return "mission_permit_mismatch";
+  if (kind === "MISSION_PERMIT_DISPATCHED") {
+    if (permit.status !== "ISSUED") return permit.status === "OUTCOME_UNCERTAIN" ? "OUTCOME_UNCERTAIN" : "mission_permit_consumed";
+    const reason = evaluateMissionLeaseStep(lease, step_id, at);
+    if (reason) return reason;
+    if (!lease.body.steps.slice(0, stepIndex).every(({ id }) =>
+      lease.permits[id]?.status === "SETTLED" || Boolean(lease.skipped_steps?.[id]))) {
+      return "mission_predecessor_not_verified";
+    }
+    permit.status = "OUTCOME_UNCERTAIN";
+    permit.dispatch_at = checked_at;
+    return null;
+  }
+  // Settlement records what occurred, even if consent was revoked after dispatch.
+  if (permit.status !== "OUTCOME_UNCERTAIN" || at < Date.parse(permit.dispatch_at)) {
+    return "mission_settlement_without_pending_dispatch";
+  }
+  if (typeof payload.result_hash !== "string" || !leaseHash.test(payload.result_hash)) return "mission_result_hash_invalid";
+  if (step.role === "PAT" && !["COMPLETION_VERIFIED", "PRE_EFFECT_ROUTE_REJECTED"].includes(payload.outcome)) {
+    return "mission_permit_outcome_invalid";
+  }
+  permit.result_hash = payload.result_hash;
+  if (step.role === "PAT") permit.outcome = payload.outcome;
+  permit.status = "SETTLED";
+  return null;
+}
+
 function applyUrp0Event(state, kind, payload, seq) {
+  if (URP0_MISSION_LEASE_EVENTS.includes(kind)) return applyMissionLeaseEvent(state, kind, payload);
   if (kind === "SYSTEM_PLANE_BOUND") {
     if (state.system_plane) return "system_plane_already_bound";
     const expected = {
@@ -445,7 +659,12 @@ function applyUrp0Event(state, kind, payload, seq) {
     if (!req) return "consent_context_unknown";
     if (req.mission_id !== payload.mission_id) return "consent_context_mission_mismatch";
     if (req.consumed === true) return "consent_context_replayed";
-    if (payload.exact_phrase_matched !== true) return "consent_phrase_mismatch";
+    if (payload.mission_lease !== undefined) {
+      if (payload.exact_phrase_matched !== false || !matchesDelegatedInventory(state, payload.mission_lease, {
+        mission_id: m.mission_id, path: m.canonical_root, contract_hash: m.contract_hash,
+        attempt_id: payload.attempt_id, dispatched_at: payload.authorized_at_iso,
+      })) return "delegated_mission_permit_mismatch";
+    } else if (payload.exact_phrase_matched !== true) return "consent_phrase_mismatch";
     if (!isNonEmptyString(payload.authorized_at_iso)) return "authorized_at_missing";
     // Act-time expiry, recorded once. Verification later re-derives against THIS
     // timestamp, never against a live clock — a stale wall clock must not turn a

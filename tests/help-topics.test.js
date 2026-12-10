@@ -19,6 +19,10 @@ const CLI_SRC = readFileSync(
   join(__dirname, "..", "apps", "cli", "src", "index.js"),
   "utf8",
 );
+const HELP_SRC = readFileSync(
+  join(__dirname, "..", "apps", "cli", "src", "help-text.js"),
+  "utf8",
+);
 
 // Extract all top-level dispatch cases from the CLI source. A command is
 // dispatchable if it has a `case "<cmd>":` in the switch OR a handler entry in
@@ -36,11 +40,11 @@ const dispatchCases = extractDispatchCases(CLI_SRC);
 // Extract the HELP constant text from the CLI source.
 function extractHelpConstant(source) {
   const m = source.match(/const HELP\s*=\s*`([\s\S]*?)`/);
-  if (!m) throw new Error("HELP constant not found in index.js");
+  if (!m) throw new Error("HELP constant not found in help-text.js");
   return m[1];
 }
 
-const HELP_TEXT = extractHelpConstant(CLI_SRC);
+const HELP_TEXT = extractHelpConstant(HELP_SRC);
 const TOPIC_SLUGS = Object.keys(HELP_TOPICS);
 
 // ── renderHelpRoot ────────────────────────────────────────────────────────────

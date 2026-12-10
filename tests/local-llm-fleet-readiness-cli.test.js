@@ -14,6 +14,7 @@ function readiness(args = []) {
       DEMA_OLLAMA_URL: "http://127.0.0.1:59999",
       DEMA_LM_STUDIO_URL: "http://127.0.0.1:59998",
       DEMA_LLAMACPP_URL: "http://127.0.0.1:59997",
+      DEMA_UNSLOTH_URL: "http://127.0.0.1:59996",
     },
   });
 }
@@ -25,7 +26,7 @@ test("dema models readiness --json returns schema and blocked providers when dow
   assert.equal(d.boundary.model_invocation_performed, false);
   assert.equal(d.probe_boundary.inference_invoked, false);
   assert.ok(Array.isArray(d.providers));
-  assert.equal(d.providers.length, 3);
+  assert.equal(d.providers.length, 4);
   assert.equal(d.preferred_canon_qa.route.live_talk_status, "blocked");
   assert.ok(d.preferred_canon_qa.route.consent_phrase?.startsWith("GO: invoke local LLM via "));
 });

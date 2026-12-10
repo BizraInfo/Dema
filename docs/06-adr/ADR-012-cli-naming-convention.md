@@ -12,7 +12,7 @@ The Dema CLI has grown across multiple sprint seasons, accumulating commands reg
 different authors at different times. A naming audit on 2026-05-19 (branch
 `season-gap2-summary-flag`, HEAD `57ca642`) found four distinct patterns in use simultaneously.
 
-### Pattern count (verified against `REGISTERED_COMMANDS_LIST` in `apps/cli/src/index.js`)
+### Pattern count (verified against `REGISTERED_COMMANDS_LIST` in `apps/cli/src/registered-commands.js`)
 
 | Pattern              | Example(s)                                                                                                                                                                                                                                                                                                                                                               | Count                                  |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
@@ -113,7 +113,7 @@ one-line migration hint for ≥1 release cycle, (c) update to `REGISTERED_COMMAN
 3. Every command in `REGISTERED_COMMANDS_LIST` is classifiable into one of the four known
    patterns (catch-all guard against future unclassifiable patterns).
 
-The test reads `REGISTERED_COMMANDS_LIST` directly from `apps/cli/src/index.js` — the live
+The test reads `REGISTERED_COMMANDS_LIST` directly from `apps/cli/src/registered-commands.js` — the live
 source of truth — so it does not drift from the actual command surface.
 
 ---

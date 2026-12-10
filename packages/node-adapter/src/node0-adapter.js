@@ -1,6 +1,4 @@
-import { execFile } from "node:child_process";
 import { defaultStatus } from "../../core/src/status.js";
-import { createGatewayHttpAdapter } from "./gateway-http-adapter.js";
 
 
 const LEGACY_SHELLOUT_ADAPTER = {
@@ -144,7 +142,8 @@ function legacyShelloutUnavailable(reason, finding) {
 // (EACCES: no PID, no `spawn` event, no side effect) was recorded as an
 // execution. The category of an error does not tell you whether a process
 // existed; the child's own lifecycle does. This helper reports the observation.
-function runShellout(bin, args, { timeoutMs = 30000, spawnImpl = execFile } = {}) {
+async function runShellout(bin, args, { timeoutMs = 30000, spawnImpl } = {}) {
+  const execute = spawnImpl ?? (await import("node:child_process")).execFile;
   return new Promise((resolve) => {
     let started = false;
     let settled = false;
@@ -170,7 +169,7 @@ function runShellout(bin, args, { timeoutMs = 30000, spawnImpl = execFile } = {}
       if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {
         throw Object.assign(new RangeError("Invalid Node0 status timeout"), { code: "ERR_OUT_OF_RANGE" });
       }
-      child = spawnImpl(bin, args, {}, finish);
+      child = execute(bin, args, {}, finish);
     } catch (error) {
       finish(error);
       return;
@@ -221,14 +220,14 @@ export function createNode0Adapter(options = {}) {
   const adapterMode = options.adapterMode ?? process.env.DEMA_NODE0_ADAPTER;
   const gatewayUrl = options.gatewayUrl ?? process.env.DEMA_GATEWAY_URL;
   if (adapterMode === "gateway-http") {
-    return createGatewayHttpAdapter({
+    return createLazyGatewayHttpAdapter({
       baseUrl: gatewayUrl,
       timeoutMs: options.timeoutMs,
     });
   }
 
   if (!adapterMode && gatewayUrl) {
-    return createGatewayHttpAdapter({
+    return createLazyGatewayHttpAdapter({
       baseUrl: gatewayUrl,
       timeoutMs: options.timeoutMs,
     });
@@ -297,6 +296,28 @@ export function createNode0Adapter(options = {}) {
         status,
         requiredConsentPhrase: "GO: Node0 bounded diagnostic activation only",
       };
+    },
+  };
+}
+
+function createLazyGatewayHttpAdapter(options) {
+  let adapterPromise;
+  const getAdapter = () => {
+    adapterPromise ??= import("./gateway-http-adapter.js").then(
+      ({ createGatewayHttpAdapter }) => createGatewayHttpAdapter(options),
+    );
+    return adapterPromise;
+  };
+
+  return {
+    async status() {
+      return (await getAdapter()).status();
+    },
+    async listReceipts() {
+      return [];
+    },
+    async proposeBoundedDiagnostic() {
+      return (await getAdapter()).proposeBoundedDiagnostic();
     },
   };
 }

@@ -166,6 +166,64 @@ function excerpt(text, max = 400) {
   return s.length <= max ? s : `${s.slice(0, max)}…`;
 }
 
+const MAX_EXTRACT_CHARS = 240;
+const QUESTION_WORDS = new Set(
+  "about after and are before can could did does for from had has have how into its may must need needs ready remains should still than that the their them then there these they this those was were what when where which who why will with would".split(" "),
+);
+const READINESS_QUESTION = /\b(?:prerequisites?|readiness|ready|still needs?|what remains|must .+ before)\b/i;
+const READINESS_WORDS = new Set(["evidence", "readiness", "usable", "verification", "verified", "verify"]);
+export const OPEN_REQUIREMENT = /\b(?:not (?:yet )?(?:established|verified|run|tested|approved|complete)|unverified|pending|blocked|missing|requires?|must|before|prerequisites?)\b/i;
+const BARE_PASS_LABEL = /(?:^|[:–—]\s*)["`*]*(?:[A-Z0-9]+_)*(?:PASS|PASSED|GREEN|READY|VERIFIED|COMPLETE|COMPLETED)["`*.,\s]*$/i;
+const NEXT_STEP = /^(?:#+\s+(?:one )?next (?:useful )?(?:action|step)|"next_(?:action|step)":\s*\{)$/i;
+export const PREREQUISITE = /^(?:obtain|secure|request|complete|run|verify|confirm|check|provide|submit)\b.+\b(?:before|prior to)\b/i;
+
+export function rankExtractivePassages(question, allowed, topK) {
+  const readiness = READINESS_QUESTION.test(question);
+  const query = new Set(tokenize(question).filter((word) =>
+    !QUESTION_WORDS.has(word) && !(readiness && READINESS_WORDS.has(word))));
+  const queryWords = [...query];
+  const candidates = [];
+  for (const doc of allowed) {
+    // shortcut: skip long lines to preserve qualifiers, add sentence-aware selection when longer prose is needed.
+    const lines = doc.text.split(/\r?\n/).map((line) => {
+      const text = line.trim().replace(/^[-*]\s+/, "");
+      return text.match(/^"[^"]+":\s*"([^"\\]+)",?$/)?.[1] ?? text;
+    }).filter(Boolean);
+    let best = null;
+    for (const [index, text] of lines.entries()) {
+      if (!text || text.length > MAX_EXTRACT_CHARS || text.startsWith("#") || BARE_PASS_LABEL.test(text)) continue;
+      const words = new Set(tokenize(text));
+      const score = queryWords.filter((word) => words.has(word)).length;
+      if (!score || score <= (best?.score ?? 0)) continue;
+      if (readiness && !OPEN_REQUIREMENT.test(text.replaceAll("_", " "))) continue;
+      best = { index, score, text };
+    }
+    if (!best) continue;
+    const selected = [best.text];
+    if (readiness) {
+      // A nearby next action can name a dependency in different words from the question.
+      const next = lines.find((text, index) =>
+        index > best.index && (NEXT_STEP.test(lines[index - 1]) || (readiness && index === best.index + 1)) &&
+        text.length + best.text.length + 1 <= MAX_EXTRACT_CHARS && PREREQUISITE.test(text));
+      if (next) selected.push(next);
+    }
+    candidates.push({ doc, score: best.score, selected });
+  }
+  candidates.sort((a, b) => b.score - a.score || a.doc.path.localeCompare(b.doc.path));
+
+  const seen = new Set();
+  const ranked = [];
+  const limit = Math.min(Math.trunc(topK) || 0, 5);
+  for (const { doc, selected } of candidates) {
+    if (ranked.length >= limit) break;
+    const passages = selected.filter((text) => !seen.has(text));
+    if (!passages.length) continue;
+    for (const text of passages) seen.add(text);
+    ranked.push({ ...doc, passages });
+  }
+  return ranked;
+}
+
 export function buildAskPrompt(question, ranked) {
   const lines = [
     "Answer ONLY from the ALLOWED sources below. Cite each source by path.",
@@ -177,7 +235,7 @@ export function buildAskPrompt(question, ranked) {
   ];
   for (const doc of ranked) {
     lines.push(`--- ${doc.path} (${doc.content_hash}) ---`);
-    lines.push(excerpt(doc.text, 800));
+    lines.push(doc.passages?.join("\n") ?? excerpt(doc.text, 800));
     lines.push("");
   }
   return lines.join("\n");
@@ -185,11 +243,11 @@ export function buildAskPrompt(question, ranked) {
 
 export function buildExtractiveAnswer(question, ranked) {
   if (!ranked || ranked.length === 0) {
-    return "No ALLOWED sources were available after sanitizer gate. Cannot answer from corpus.";
+    return "Insufficient relevant evidence in the allowed sources to answer this question.";
   }
   const cites = ranked.map((d) => d.path);
-  const pieces = ranked.map(
-    (d) => `From ${d.path}: ${excerpt(d.text, 240)}`,
+  const pieces = ranked.flatMap((doc) =>
+    doc.passages.map((text) => `From ${doc.path}: ${text}`),
   );
   return [
     `Question: ${String(question).trim()}`,
@@ -355,7 +413,9 @@ export async function runDemaAskH3H4({
       : 0;
 
   const corpus = sanitizeAskCorpus(input.docs);
-  const ranked = rankAllowedSources(question, corpus.allowed, top_k);
+  const ranked = answer_mode === "llm_invoke"
+    ? rankAllowedSources(question, corpus.allowed, top_k)
+    : rankExtractivePassages(question, corpus.allowed, top_k);
   const prompt = buildAskPrompt(question, ranked);
 
   let answer;
@@ -366,11 +426,17 @@ export async function runDemaAskH3H4({
     const modelSafe = typeof model === "string" ? model : "";
     // invokeLocalLLM returns response_text_preview only — capture full body via wrap.
     let capturedResponse = null;
+    let capturedDigest = null;
     const baseFetch = typeof fetchImpl === "function" ? fetchImpl : globalThis.fetch;
     const wrappingFetch = async (...args) => {
       const res = await baseFetch(...args);
       const raw = typeof res?.json === "function" ? await res.json() : null;
       if (raw && typeof raw.response === "string") capturedResponse = raw.response;
+      if (raw && typeof raw.model_digest === "string" && raw.model_digest.trim()) {
+        capturedDigest = raw.model_digest.trim();
+      } else if (raw && typeof raw.digest === "string" && raw.digest.trim()) {
+        capturedDigest = raw.digest.trim();
+      }
       return {
         ok: Boolean(res?.ok),
         status: res?.status ?? 0,
@@ -393,6 +459,7 @@ export async function runDemaAskH3H4({
       invocation_status: result?.invocation_status ?? null,
       error_reason: result?.error_reason ?? null,
       model: modelSafe,
+      ...(capturedDigest ? { model_digest: capturedDigest } : {}),
     };
     if (result?.invocation_status !== "completed" || typeof capturedResponse !== "string") {
       return Object.freeze({
@@ -419,7 +486,9 @@ export async function runDemaAskH3H4({
       ok: false,
       schema: DEMA_ASK_H3H4_SCHEMA,
       truth_label: DEMA_ASK_H3H4_TRUTH_LABEL,
-      blocked_by: Object.freeze(["no_allowed_sources"]),
+      blocked_by: Object.freeze([
+        corpus.allowed.length ? "insufficient_relevant_evidence" : "no_allowed_sources",
+      ]),
       receipt: null,
       corpus,
       prompt,

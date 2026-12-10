@@ -43,6 +43,8 @@ export const CANONICAL_JSON_V1_REGISTERED_CONSUMERS = Object.freeze([
   "packages/core/src/founder-useful-system.js",
   "packages/core/src/founder-pat-harness.js",
   "packages/mission/src/mission-corridor.js",
+  // Read-only governed inventory verifies mission and SAT evidence commitments.
+  "apps/cli/src/commands/mission-inventory.js",
   // Gate C, C3 — the disk-bound closure orchestrator and CLI derive the exact
   // prepared-effect / transaction identity with canonical JSON v1. Registration
   // is adoption review only; it does not promote the dirty candidate or Node0.
@@ -180,6 +182,13 @@ export const CANONICAL_JSON_V1_REGISTERED_CONSUMERS = Object.freeze([
   // between a measured violation and a forged one. The producer re-derives every
   // counterexample from source and a reader in a different process re-derives the
   // digest; key-order instability would let an edited artefact keep its hash.
+  // NODE0-RUNTIME-WRITE-SURFACE-1A \u2014 the tenth row's artefact. It can carry a
+  // REFUTATION (a writer was observed) into the closure ledger, so its digest is what
+  // stands between a measured violation and an edited one; a reader in a different
+  // process re-derives it, and key-order instability would let an edited artefact keep
+  // its hash.
+  "packages/core/src/node0-runtime-write-surface-adapter.js",
+  "scripts/proof/node0-runtime-write-surface-proof.mjs",
   "packages/core/src/node0-transition-coverage-adapter.js",
   "scripts/proof/node0-transition-coverage-proof.mjs",
   // NODE0-HISTORY-REPLAY-1A. The producer walks a season history written by
@@ -257,6 +266,8 @@ export const CANONICAL_JSON_V1_REGISTERED_CONSUMERS = Object.freeze([
   // does not claim NODE0_CLOSED or invent 72h health.
   "packages/core/src/node0-endurance-chain.js",
   "apps/cli/src/commands/node0-run.js",
+  "packages/core/src/dema-snr-scorer.js",
+  "packages/core/src/dema-gate-slo.js",
   // scaffold:register-consumer (anchored insertion point — do not remove)
 ]);
 

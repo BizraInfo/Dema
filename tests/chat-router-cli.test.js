@@ -1,4 +1,5 @@
 import test from "node:test";
+import { driveReviewedChat } from "./support/reviewed-chat.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
@@ -45,9 +46,7 @@ function runChat(stdinLines, demaHome) {
         resolve({ stdout, stderr });
       },
     );
-    // Write all lines then close stdin to trigger EOF.
-    child.stdin.write(stdinLines.join("\n") + "\n");
-    child.stdin.end();
+    driveReviewedChat(child, stdinLines);
   });
 }
 

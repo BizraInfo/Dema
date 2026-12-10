@@ -20,6 +20,10 @@ const KNOWN_DEMA_ENV_VARS = Object.freeze([
   "DEMA_CI_EVIDENCE_ATTESTATION_JSON",
   "DEMA_CI_EVIDENCE_ATTESTATION_PATH",
   "DEMA_CI_VENDOR_AVAILABILITY_MARKER_PATH",
+  "DEMA_CLASSIC",
+  "DEMA_CLOSURE_RECEIPT",
+  "DEMA_CODEX_HISTORY",
+  "DEMA_COMPANION_HOME",
   "DEMA_CORPUS_INDEX_STDOUT_ENVELOPE",
   "DEMA_CORPUS_SPEND_STDOUT_ENVELOPE",
   "DEMA_COVENANT_KEY",
@@ -30,9 +34,14 @@ const KNOWN_DEMA_ENV_VARS = Object.freeze([
   "DEMA_FOUNDER_SANDBOX",
   "DEMA_GATEWAY_ALLOW_FIXTURE",
   "DEMA_GATEWAY_URL",
+  "DEMA_GENESIS_URL",
   "DEMA_GGUF_DIRS",
+  "DEMA_GROUNDING_PACK_DIR",
+  "DEMA_HABITAT_DEMO",
   "DEMA_HOME",
   "DEMA_HOMEBASE_LIVE",
+  "DEMA_LAUNCHER_PATH",
+  "DEMA_LLAMACPP_KEY_FILE",
   "DEMA_LLAMACPP_URL",
   "DEMA_LM_STUDIO_URL",
   "DEMA_LOCAL_ASSET_ROOT",
@@ -50,10 +59,12 @@ const KNOWN_DEMA_ENV_VARS = Object.freeze([
   "DEMA_NODE0_STATUS_COMMAND",
   "DEMA_NO_TUI",
   "DEMA_OLLAMA_URL",
+  "DEMA_PREVIEW_PI_TUI",
   // Receipts root override read by packages/dema-ui/src/app/api/node-resources/
   // route.ts; falls back to <cwd>/docs/receipts when unset. Read-only path
   // resolution, no secret.
   "DEMA_RECEIPTS_PATH",
+  "DEMA_REDUCED_MOTION",
   "DEMA_ROOTS_DIR",
   "DEMA_RUNTIME_MISSION_ROOT",
   "DEMA_SEASON_AUDITS_DIR",
@@ -63,6 +74,7 @@ const KNOWN_DEMA_ENV_VARS = Object.freeze([
   "DEMA_STAND_LOG_DIR",
   "DEMA_TALK_MODEL",
   "DEMA_TALK_PROVIDER",
+  "DEMA_VOICE_PYTHON",
   // Sprint quality watchdog log dir override (scripts/proof/sprint-quality-watchdog.mjs).
   // Defaults to /data/bizra/logs/dema-sprint-watchdog when unset. Local pulse only.
   "DEMA_WATCHDOG_LOG_DIR",

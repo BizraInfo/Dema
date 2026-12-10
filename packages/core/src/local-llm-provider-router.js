@@ -37,6 +37,7 @@ function resolveProviderBaseUrl(providerKey, registryBaseUrl, env) {
     ollama: "DEMA_OLLAMA_URL",
     lmstudio: "DEMA_LM_STUDIO_URL",
     llamacpp: "DEMA_LLAMACPP_URL",
+    unsloth: "DEMA_UNSLOTH_URL",
   };
   const envValue = env?.[envByProvider[providerKey]];
   // No bridge set → keep the fixed registry URL (localhost hostnames as shipped).
@@ -85,6 +86,13 @@ export const LOCAL_LLM_PROVIDER_REGISTRY = Object.freeze({
     is_default: false,
     is_legacy: false,
   }),
+  unsloth: Object.freeze({
+    base_url: "http://127.0.0.1:8888/v1",
+    endpoint_family: "openai_compatible",
+    role: "unqualified_local_api",
+    is_default: false,
+    is_legacy: false,
+  }),
   ollama: Object.freeze({
     base_url: "http://localhost:11434",
     endpoint_family: "ollama_legacy_or_openai_compatible",
@@ -124,6 +132,7 @@ export const PROVIDER_EXACT_ID_ALLOWLIST = Object.freeze({
     "gemma4-12b": true,
   }),
   ollama: Object.freeze({}),
+  unsloth: Object.freeze({}),
 });
 
 // Exact, prototype-safe membership: own-property + strict-true only, so keys like
@@ -171,7 +180,7 @@ function deepFreeze(value) {
 // (LM Studio shape). Conservative + honest — it never invents an allow; a name
 // the family list does not cover stays disallowed.
 function whitelistTokenFor(model) {
-  const s = typeof model === "string" ? model.trim() : "";
+  const s = model.trim();
   const lastSlash = s.lastIndexOf("/");
   return lastSlash >= 0 ? s.slice(lastSlash + 1) : s;
 }

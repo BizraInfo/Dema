@@ -466,6 +466,14 @@ test("Whitelist includes operator-installed families verified via C1.5 scan", ()
     "qwen3-coder-next must be allowed (79.7B coding model installed)",
   );
   assert.ok(
+    LLM_ADAPTER_ALLOWED_MODEL_FAMILIES.includes("bizra-companion"),
+    "bizra-companion must be in ALLOWED_MODEL_FAMILIES",
+  );
+  assert.ok(
+    LLM_ADAPTER_ALLOWED_MODEL_FAMILIES.includes("bizra-architect"),
+    "bizra-architect must be in ALLOWED_MODEL_FAMILIES",
+  );
+  assert.ok(
     LLM_ADAPTER_ALLOWED_MODEL_FAMILIES.includes("whiterabbitneo-v3"),
     "whiterabbitneo-v3 must be allowed (security-focused 7.6B model installed)",
   );

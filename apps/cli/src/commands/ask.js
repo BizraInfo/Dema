@@ -92,6 +92,7 @@ export async function gatherAskScopeDocs(scopePath) {
     return { ok: false, error: "scope_not_found", docs: [], disk_source_hashes: {} };
   }
 
+  const skipped_oversize = [];
   const files = await walkTextFiles(scopeReal);
   const docs = [];
   const disk_source_hashes = {};
@@ -102,7 +103,11 @@ export async function gatherAskScopeDocs(scopePath) {
     } catch {
       continue;
     }
-    if (st.size > MAX_FILE_BYTES) continue;
+    const rel = relative(scopeReal, abs).split("\\").join("/");
+    if (st.size > MAX_FILE_BYTES) {
+      skipped_oversize.push({ path: rel, size_bytes: st.size, max_file_bytes: MAX_FILE_BYTES });
+      continue;
+    }
     let raw;
     try {
       raw = await readFile(abs);
@@ -112,7 +117,6 @@ export async function gatherAskScopeDocs(scopePath) {
     const text = raw.toString("utf8");
     // Skip obvious binary.
     if (text.includes("\u0000")) continue;
-    const rel = relative(scopeReal, abs).split("\\").join("/");
     const content_hash = `sha256:${sha256Hex(raw)}`;
     disk_source_hashes[rel] = content_hash;
     docs.push({ path: rel, text, abs_path: abs });
@@ -121,6 +125,7 @@ export async function gatherAskScopeDocs(scopePath) {
     ok: true,
     error: null,
     scope: scopeReal,
+    skipped_oversize,
     docs,
     disk_source_hashes,
   };
@@ -204,6 +209,7 @@ export async function runAskCommand({
     return {
       ok: false,
       error: "ask_refused",
+      skipped_oversize: gathered.skipped_oversize,
       blocked_by: result.blocked_by,
       wrote: false,
       result,
@@ -232,6 +238,7 @@ export async function runAskCommand({
     receiptPath,
     receipt: result.receipt,
     verified,
+    skipped_oversize: gathered.skipped_oversize,
     corpus: result.corpus,
     planted_tokens_checked: tokens,
   };
@@ -255,9 +262,15 @@ export async function runAskVerify({ receiptPath, scope } = {}) {
   }
 
   let disk_source_hashes = null;
-  if (scope) {
-    const gathered = await gatherAskScopeDocs(scope);
-    if (gathered.ok) disk_source_hashes = gathered.disk_source_hashes;
+  if (scope !== undefined) {
+    if (!scope) return { ok: false, error: "missing_scope", receiptPath };
+    let scopeRoot;
+    try { scopeRoot = await realpath(scope); }
+    catch { return { ok: false, error: "scope_not_found", receiptPath }; }
+    if (receipt?.consent_scope !== "scope:" + scopeRoot) return { ok: false, error: "ask_scope_mismatch", receiptPath };
+    const gathered = await gatherAskScopeDocs(scopeRoot);
+    if (!gathered.ok) return { ok: false, error: gathered.error, receiptPath };
+    disk_source_hashes = gathered.disk_source_hashes;
   }
 
   const verified = verifyDemaAskH3H4Receipt(receipt, { disk_source_hashes });
@@ -294,10 +307,12 @@ function emitAskResult(out) {
         blocked_by: out.blocked_by ?? out.result?.blocked_by ?? null,
         wrote: out.wrote,
         receiptPath: out.receiptPath ?? null,
-        answer: out.receipt?.answer ?? null,
+        answer: out.receipt?.answer ?? out.result?.answer ?? null,
+        content_hash: out.receipt?.content_hash ?? null,
         answer_hash: out.receipt?.answer_hash ?? null,
         source_refs: out.receipt?.source_refs ?? null,
         source_hashes: out.receipt?.source_hashes ?? null,
+        skipped_oversize: out.skipped_oversize ?? [],
         sanitizer,
         verified: out.verified ?? null,
       },
@@ -312,9 +327,28 @@ export async function cmd_ask(ctx) {
   // argv[0] === "ask"; subcommands start at argv[1]
   const sub = argv[1];
 
+  if (sub === "--guided" && process.stdin.isTTY && process.stdout.isTTY) {
+    const { guidedAsk } = await import("./ask-guided.js");
+    await guidedAsk({ question: argValue(argv, "--question"), scope: argValue(argv, "--scope"),
+      demaHome: resolveDemaHome(argValue(argv, "--dema-home")) });
+    return;
+  }
+
+  if (sub === "pin") {
+    const { pinSeasonAnswer } = await import("./ask-season.js");
+    const result = await pinSeasonAnswer({
+      hash: argv[2], demaHome: resolveDemaHome(argValue(argv, "--dema-home")),
+      seasonId: argValue(argv, "--season"), scope: argValue(argv, "--scope"),
+      consent: argValue(argv, "--consent"),
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
   if (sub === "verify") {
     const receiptPath = argv[2];
-    const scope = argValue(argv, "--scope");
+    const scope = argv.includes("--scope") ? argValue(argv, "--scope") ?? "" : undefined;
     const out = await runAskVerify({ receiptPath, scope });
     console.log(JSON.stringify(out, null, 2));
     if (!out.ok) process.exitCode = 1;

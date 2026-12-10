@@ -41,7 +41,7 @@ function eventBindings(evidence, mission_id, attempt_id, blocked_by) {
   }
 }
 
-function bodyFor({ mission_id, attempt_id, evidence, judgment, journal_binding, effect_phase_declared_write_paths, control_plane_write_paths }) {
+function bodyFor({ mission_id, attempt_id, evidence, judgment, verifier_execution, journal_binding, effect_phase_declared_write_paths, control_plane_write_paths }) {
   return {
     schema: SAT_EVIDENCE_PACKET_SCHEMA,
     evidence_contract_version: SAT_EVIDENCE_PACKET_VERSION,
@@ -79,6 +79,7 @@ function bodyFor({ mission_id, attempt_id, evidence, judgment, journal_binding, 
     control_plane_write_paths,
     judgment,
     judgment_hash: judgment.judgment_hash,
+    ...(verifier_execution ? { verifier_execution } : {}),
     // Keep the exact SAT input intact. Later G5B readers can pass this object
     // directly to judgeUrp0Mission without reconstructing it from summaries.
     evidence,
@@ -97,7 +98,7 @@ function bodyFor({ mission_id, attempt_id, evidence, judgment, journal_binding, 
   };
 }
 
-function validateInput({ mission_id, attempt_id, evidence, judgment, journal_binding, effect_phase_declared_write_paths, control_plane_write_paths }) {
+function validateInput({ mission_id, attempt_id, evidence, judgment, verifier_execution, journal_binding, effect_phase_declared_write_paths, control_plane_write_paths }) {
   const blocked_by = [];
   if (typeof mission_id !== "string" || mission_id === "") blocked_by.push("mission_id_missing");
   if (typeof attempt_id !== "string" || attempt_id === "") blocked_by.push("attempt_id_missing");
@@ -108,6 +109,26 @@ function validateInput({ mission_id, attempt_id, evidence, judgment, journal_bin
   else if (effect_phase_declared_write_paths.length === 0) blocked_by.push("effect_write_set_empty");
   if (!Array.isArray(control_plane_write_paths) || control_plane_write_paths.length === 0) blocked_by.push("control_write_set_missing");
   if (blocked_by.length > 0) return { blocked_by };
+
+  if (verifier_execution !== undefined) {
+    let evidenceHash = null;
+    try { evidenceHash = sha256CanonicalJsonV1(evidence); } catch { /* malformed evidence refuses below */ }
+    if (!isObject(verifier_execution) ||
+        verifier_execution.schema !== "bizra.genesis.sat_verifier_execution.v1" ||
+        verifier_execution.role !== "SAT_INDEPENDENT_VERIFIER" ||
+        typeof verifier_execution.request_id !== "string" || verifier_execution.request_id.length < 16 || verifier_execution.request_id.length > 128 ||
+        verifier_execution.mission_id !== mission_id || verifier_execution.attempt_id !== attempt_id ||
+        verifier_execution.evidence_sha256 !== evidenceHash ||
+        !Number.isSafeInteger(verifier_execution.parent_pid) || verifier_execution.parent_pid < 1 ||
+        !Number.isSafeInteger(verifier_execution.verifier_pid) || verifier_execution.verifier_pid < 1 ||
+        verifier_execution.verifier_pid === verifier_execution.parent_pid ||
+        !SHA256_DIGEST.test(verifier_execution.worker_sha256 ?? "") ||
+        !SHA256_DIGEST.test(verifier_execution.sat_kernel_sha256 ?? "") ||
+        verifier_execution.verdict !== "ADMISSIBLE" ||
+        verifier_execution.judgment_hash !== judgment.judgment_hash) {
+      blocked_by.push("verifier_execution_binding_invalid");
+    }
+  }
 
   const missing = REQUIRED_EVIDENCE_KEYS.filter((key) => evidence[key] === undefined || evidence[key] === null);
   if (missing.length > 0) blocked_by.push("evidence_missing:" + missing.join(","));
@@ -204,11 +225,22 @@ export function buildSatEvidencePacket(input) {
 export function verifySatEvidencePacket(packet) {
   if (!isObject(packet)) return Object.freeze({ ok: false, blocked_by: Object.freeze(["packet_missing"]) });
   const { semantic_commitment, ...body } = packet;
+  if (!isTypedSha256(semantic_commitment)) {
+    return Object.freeze({ ok: false, blocked_by: Object.freeze(["semantic_commitment_malformed"]) });
+  }
+  try {
+    if (semanticCommitment(body) !== semantic_commitment) {
+      return Object.freeze({ ok: false, blocked_by: Object.freeze(["semantic_commitment_not_rederivable"]) });
+    }
+  } catch (error) {
+    return Object.freeze({ ok: false, blocked_by: Object.freeze(["packet_not_canonicalizable:" + (error?.code ?? "unknown")]) });
+  }
   const rebuilt = buildSatEvidencePacket({
     mission_id: body.mission_id,
     attempt_id: body.attempt_id,
     evidence: body.evidence,
     judgment: body.judgment,
+    verifier_execution: body.verifier_execution,
     journal_binding: body.journal_binding,
     effect_phase_declared_write_paths: body.effects?.effect_phase_declared_write_paths,
     control_plane_write_paths: body.control_plane_write_paths,
