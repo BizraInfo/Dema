@@ -15,6 +15,23 @@ async function isolatedHome(t) {
   return home;
 }
 
+// A commit that is guaranteed to differ from HEAD without assuming the clone has
+// a parent. CI checks out at depth 1, so `HEAD^` does not exist there: a test
+// that needs "some other commit" must manufacture one, not borrow the repo's
+// history. Same rule as "a test that reads the operator's environment is not a
+// test" — a test that reads the repository's shape is not a test either.
+function foreignCommit() {
+  const dir = execFileSync("mktemp", ["-d", "-t", "dema-foreign-commit-XXXXXX"], { encoding: "utf8" }).trim();
+  const run = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  try {
+    run("init", "-q");
+    run("-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture", "commit", "-q", "--allow-empty", "-m", "legacy");
+    return { sha: run("rev-parse", "HEAD"), tree: run("rev-parse", "HEAD^{tree}") };
+  } finally {
+    execFileSync("rm", ["-rf", dir]);
+  }
+}
+
 function cliResult(home, ...argv) {
   const r = spawnSync(process.execPath, [cli, ...argv], {
     env: { ...process.env, DEMA_HOME: home, NO_COLOR: "1" },
@@ -106,6 +123,7 @@ test("a selected Season reopens only its own verified Ask answer", async (t) => 
   const { receipt, receiptPath } = await runAskCommand({
     demaHome: home, scope, question: "What comes before another node?", consent: DEMA_ASK_H3H4_GO_PHRASE,
   });
+  const foreign = foreignCommit();
   const git = (ref) => execFileSync("git", ["rev-parse", ref], {
     cwd: fileURLToPath(new URL("../", import.meta.url)), encoding: "utf8",
   }).trim();
@@ -148,7 +166,7 @@ test("a selected Season reopens only its own verified Ask answer", async (t) => 
   assert.match(cliResult(home, "return").replace(/\s+/g, " "), /prove daily value for one human/);
   const legacy = await saveSeasonState({ demaHome: home, verifiedAskHash: receipt.content_hash, state: {
     season_id: "legacy", mission_id: "legacy-mission", mission_phase: "IMPLEMENTATION", next_safe_action: "INSPECT",
-    saved_at: "2026-12-01T12:00:00Z", repository_commit: git("HEAD^"), repository_tree: git("HEAD^^{tree}"),
+    saved_at: "2026-12-01T12:00:00Z", repository_commit: foreign.sha, repository_tree: foreign.tree,
     completed_steps: [], must_not_repeat: [], pending_consent: [{ phrase: "GO: retired fixture approval", scope: "local" }],
   } });
   assert.equal(legacy.ok, true, JSON.stringify(legacy));
