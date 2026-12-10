@@ -70,7 +70,7 @@ jobs:
             proof/u1-*)
               echo "BIZRA_REVIEW_CLASS=proof/u1" >> "$GITHUB_ENV"
               ;;
-            adr/*|policy/*|governance/*|tooling/*|season-*|season/*|agent/*|fix/*|ci/*|docs/*|feat/*|chore/*|pr/*|refactor/*|test/*|copilot/*|slice/*)
+            adr/*|policy/*|governance/*|tooling/*|season-*|season/*|agent/*|fix/*|ci/*|docs/*|feat/*|chore/*|pr/*|refactor/*|test/*|copilot/*|slice/*|candidate/*)
               # pr/* is the clean release-train convention (single-commit
               # cherry-picks off main). refactor/*, test/*, copilot/*, and slice/*
               # are accepted as broad-scope too. season/* and agent/* match the
